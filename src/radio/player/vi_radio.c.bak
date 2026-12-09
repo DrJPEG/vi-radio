@@ -1,0 +1,711 @@
+// VI-Patch radio player (vi-radio.elf): plays your music (mp3 / flac / wav / ogg) through the VI-Patch speaker
+// service in SceShellUI (UDP 127.0.0.1:9110, see svc/vi_radio_svc.c). Starts the service itself if needed.
+//   music:    /data/vi-patch/radio/  and  /mnt/usb0..7/radio/
+//   settings: /data/vi-patch/radio/radio.txt   (mode=car|always, shuffle=1, volume=70)
+//   control:  UDP 127.0.0.1:47995 (for the VI-PATCH Settings rows) or /data/vi-patch/radio/cmd.txt (fallback):
+//             next | prev | pause | resume | stop | vol N | mode car|always | status (UDP only: reply line)
+//   mode=car: plays only while the player is in a vehicle (read from GTA VI's memory), mode=always: everywhere.
+//   log:      /data/vi-patch/radio/radio.log   (also the service's lines from UDP 47996)
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <math.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include "decoders.h"
+#include "../svc/vr_inject.h"
+#include "onion/proc_dmap.h"
+
+#define DIR_      "/data/vi-patch/radio"
+#define LOCK_PORT 47994   /* standalone: 9118 = stock VI-Patch player */
+#define MAXT      4096
+#define CHUNK     2048                         // decoded frames per read
+#define PKT       512                          // stereo frames per UDP packet
+#define HIGH      (48000 * 8 / 10)             // keep at most 0.8 s queued in the service
+
+typedef struct { char pad[45]; char msg[3075]; } notify_t;
+int sceKernelSendNotificationRequest(int, notify_t *, size_t, int);
+int sceKernelGetAppInfo(int pid, void *info);
+
+struct vr_hdr { char magic[4]; uint8_t type, flags; uint16_t reserved; uint32_t seq; };
+
+static FILE *g_log;
+static int g_sock = -1, g_logsock = -1;
+static struct sockaddr_in g_to;
+static uint32_t g_seq;
+
+static void L(const char *fmt, ...) {
+    if (!g_log) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    fprintf(g_log, "[%ld.%03ld] ", (long)ts.tv_sec, ts.tv_nsec / 1000000);
+    va_list a;
+    va_start(a, fmt);
+    vfprintf(g_log, fmt, a);
+    va_end(a);
+    fputc('\n', g_log);
+    fflush(g_log);
+}
+static void Ls(const char *s) { L("%s", s); }
+static void notify(const char *fmt, ...) {
+    notify_t n;
+    memset(&n, 0, sizeof n);
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(n.msg, sizeof n.msg, fmt, a);
+    va_end(a);
+    L("NOTE %s", n.msg);                       /* log only: no on-screen notifications (user 2026-12-01) */
+}
+static double now_s(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* radio inject (RADIO-INJECT.md, default; /data/vi-patch/radio/tv.txt = old TV path): the music goes into the game's own wave player
+   through a ring in game memory instead of the ShellUI TV service. */
+static int g_inject;
+static void ri_pkt(uint8_t type, const void *data, int bytes);
+static void pkt(uint8_t type, const void *data, int bytes) {
+    if (g_inject) { ri_pkt(type, data, bytes); return; }
+    static uint8_t b[sizeof(struct vr_hdr) + PKT * 4];
+    struct vr_hdr h = {{'V', 'R', 'A', 'D'}, type, 0, 0, g_seq++};
+    memcpy(b, &h, sizeof h);
+    if (bytes) memcpy(b + sizeof h, data, bytes);
+    sendto(g_sock, b, sizeof h + bytes, 0, (struct sockaddr *)&g_to, sizeof g_to);
+}
+static void set_volume(int v) { uint32_t u = v < 0 ? 0 : v > 100 ? 100 : (uint32_t)v; pkt(5, &u, 4); }
+
+// frames queued in the service, -1 = no answer
+static long ping(void) {
+    pkt(4, NULL, 0);
+    char r[64];
+    ssize_t n = recv(g_sock, r, sizeof r - 1, 0);
+    if (n <= 4 || memcmp(r, "PONG", 4)) return -1;
+    r[n] = 0;
+    return strtol(r + 5, NULL, 10);
+}
+static void drain_service_log(void) {
+    char b[600];
+    ssize_t n;
+    while (g_logsock >= 0 && (n = recv(g_logsock, b, sizeof b - 1, MSG_DONTWAIT)) > 0) {
+        b[n] = 0;
+        if (n && b[n - 1] == '\n') b[n - 1] = 0;
+        L("%s", b);
+    }
+}
+
+// ---------------- settings + playlist ----------------
+static int g_shuffle = 1, g_volume = 70, g_mode_car = 1;
+static double g_target = -12;                 /* loudness=: LUFS every song is levelled to (0 = off) */
+static int g_user_pause;                      /* defined below (= 1: starts Off); declared here for autostart= */
+static void load_settings(void) {
+    FILE *f = fopen(DIR_ "/radio.txt", "r");
+    if (!f) {
+        if ((f = fopen(DIR_ "/radio.txt", "w"))) {
+            fprintf(f, "# VI-Patch radio. Put music (mp3 / flac / wav / ogg) in /data/vi-patch/radio/ or USB:/radio/\n# mode=car: only in vehicles (pauses on foot), mode=always: everywhere\nmode=car\nshuffle=1\nvolume=70\n# autostart=1: play right away; 0: wait for Radio -> On in the VI-PATCH tab\nautostart=0\n");
+            fclose(f);
+        }
+        return;
+    }
+    char l[128];
+    while (fgets(l, sizeof l, f)) {
+        if (!strncmp(l, "shuffle=", 8)) g_shuffle = atoi(l + 8) != 0;
+        else if (!strncmp(l, "volume=", 7)) g_volume = atoi(l + 7);
+        else if (!strncmp(l, "mode=", 5)) g_mode_car = strncmp(l + 5, "always", 6) != 0;
+        else if (!strncmp(l, "autostart=", 10)) g_user_pause = atoi(l + 10) == 0;
+        else if (!strncmp(l, "loudness=", 9)) g_target = atof(l + 9);
+    }
+    fclose(f);
+}
+static char *g_tracks[MAXT];
+static int g_nt;
+static void scan(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) && g_nt < MAXT) {
+        if (e->d_name[0] == '.' || !vr_is_audio(e->d_name)) continue;
+        int dup = 0;                           /* the same song on the PS5 and on USB: keep one (data folder is scanned first) */
+        for (int k = 0; k < g_nt && !dup; k++) { const char *b = strrchr(g_tracks[k], '/'); dup = b && !strcmp(b + 1, e->d_name); }
+        if (dup) { L("skip duplicate %s/%s", dir, e->d_name); continue; }
+        char p[512];
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        g_tracks[g_nt++] = strdup(p);
+    }
+    closedir(d);
+}
+static int cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static const char *title_of(const char *p, char *out, size_t n) {
+    const char *b = strrchr(p, '/');
+    snprintf(out, n, "%s", b ? b + 1 : p);
+    char *dot = strrchr(out, '.');
+    if (dot) *dot = 0;
+    return out;
+}
+
+// ---------------- commands ----------------
+enum { C_NONE, C_NEXT, C_PREV, C_STOP, C_JUMP };
+static int g_paused;                           // what the service was told (user pause OR auto pause)
+static int g_user_pause = 1, g_auto_pause;   /* starts Off: plays only after Radio -> On (VI-PATCH tab / resume), unless autostart=1 */
+static void apply_pause(void) {
+    int eff = g_user_pause || g_auto_pause;
+    if (eff == g_paused) return;
+    g_paused = eff;
+    pkt(eff ? 6 : 7, NULL, 0);
+}
+static double g_cmd_t;
+static int g_ctl = -1;                         // UDP 127.0.0.1:47995 control port (VI-PATCH Settings rows)
+static int g_cur;                              // playlist index now playing
+static char g_title[256];
+static void apply_mode(void);
+static int do_cmd(const char *c) {
+    if (!strncmp(c, "mode", 4)) {
+        const char *m = c + 4;
+        while (*m == ' ') m++;
+        g_mode_car = strncmp(m, "always", 6) != 0;
+        apply_mode();
+        notify("📻 mode: %s", g_mode_car ? "in vehicles" : "everywhere");
+        return C_NONE;
+    }
+    if (!strncmp(c, "next", 4)) return C_NEXT;
+    if (!strncmp(c, "prev", 4)) return C_PREV;
+    if (!strncmp(c, "stop", 4)) return C_STOP;
+    if (!strncmp(c, "pause", 5)) { g_user_pause = 1; apply_pause(); notify("📻 paused"); }
+    else if (!strncmp(c, "resume", 6)) { g_user_pause = 0; apply_pause(); notify("📻 playing"); }
+    else if (!strncmp(c, "vol", 3)) { g_volume = atoi(c + 3); set_volume(g_volume); notify("📻 volume %d", g_volume); }
+    return C_NONE;
+}
+static int poll_cmd(void) {
+    int r = C_NONE;
+    char c[128];
+    struct sockaddr_in from;
+    socklen_t fl = sizeof from;
+    ssize_t n;
+    while (r == C_NONE && g_ctl >= 0 && (n = recvfrom(g_ctl, c, sizeof c - 1, MSG_DONTWAIT, (struct sockaddr *)&from, &fl)) > 0) {
+        c[n] = 0;
+        while (n && (c[n - 1] == '\n' || c[n - 1] == '\r')) c[--n] = 0;
+        L("ctl: %s", c);
+        if (!strncmp(c, "status", 6)) {
+            char a[400];
+            int m = snprintf(a, sizeof a, "%s %d/%d vol %d mode %s %s", g_paused ? "paused" : "playing", g_cur + 1, g_nt,
+                             g_volume, g_mode_car ? "car" : "always", g_title);
+            sendto(g_ctl, a, m, 0, (struct sockaddr *)&from, fl);
+            continue;
+        }
+        r = do_cmd(c);
+    }
+    if (r != C_NONE || now_s() - g_cmd_t < 0.5) return r;
+    g_cmd_t = now_s();
+    drain_service_log();
+    FILE *f = fopen(DIR_ "/cmd.txt", "r");
+    if (!f) return C_NONE;
+    if (!fgets(c, sizeof c, f)) c[0] = 0;
+    fclose(f);
+    unlink(DIR_ "/cmd.txt");
+    return do_cmd(c);
+}
+
+// ---------------- the game: "in a vehicle" (GTA VI PPSA38500 v01.002.001) ----------------
+#define TITLE        "PPSA38500"
+#define RVA_PED      0xDCDBCB0u   // player ped (PLAYER_PED_ID 0x6C7C1D0 reads it)                        [seen]
+#define RVA_ECS_STR  0xDCECE4Cu   // ECS: u32 component slots per entity                                  [seen in 0x11560]
+#define RVA_ECS_WRD  0xDCECE58u   // ECS: u16 component index per (entity, slot)                          [seen in 0x11560]
+#define RVA_ECS_TBL  0xDCECE68u   // ECS: per slot {base +0, stride +8}; slot 0x47 at +0x470/+0x478       [seen in 0x11560]
+#define ECS_SLOT_VEH 0x47         // the component GET_VEHICLE_PED_IS_IN (0x6AEEB50) reads via 0x11560     [seen]
+#define VEH_FLAG_IN  0x20         // comp+0x10 bit 0x20 -> vehicle at comp+0x8A8 ("in a vehicle")          [seen code, meaning likely]
+static pid_t g_gpid = -1;
+static uint64_t g_gbase;
+static double g_gchk, g_gpoll, g_vpoll;
+static int g_inveh = -1;                       // -1 unknown / no game, 0 on foot, 1 in a vehicle
+static int title_of_pid(pid_t pid, char out[16]) {
+    uint8_t info[0x100];
+    memset(info, 0, sizeof info);
+    if (sceKernelGetAppInfo(pid, info)) return -1;
+    for (size_t i = 0; i + 9 <= sizeof info; i++) {
+        size_t k;
+        for (k = 0; k < 9; k++) {
+            uint8_t c = info[i + k];
+            if (k < 4 ? (c < 'A' || c > 'Z') : (c < '0' || c > '9')) break;
+        }
+        if (k == 9) { memcpy(out, info + i, 9); out[9] = 0; return 0; }
+    }
+    return -1;
+}
+static pid_t find_gta(void) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
+    size_t sz = 0;
+    uint8_t *buf, *p;
+    pid_t found = -1;
+    char tid[16];
+    if (sysctl(mib, 4, NULL, &sz, NULL, 0) || !(buf = malloc(sz))) return -1;
+    if (sysctl(mib, 4, buf, &sz, NULL, 0)) { free(buf); return -1; }
+    for (p = buf; p < buf + sz;) {
+        struct kinfo_proc *ki = (struct kinfo_proc *)p;
+        if (ki->ki_structsize <= 0) break;
+        p += ki->ki_structsize;
+        if (ki->ki_pid <= 0 || strncmp(ki->ki_comm, "eboot.bin", 9)) continue;
+        if (!title_of_pid(ki->ki_pid, tid) && !strcmp(tid, TITLE)) { found = ki->ki_pid; break; }
+    }
+    free(buf);
+    return found;
+}
+static int grd(uint64_t va, void *dst, size_t n) { return g_gpid >= 0 && onion_proc_copyout(g_gpid, va, dst, n) == 0; }
+static int gwr(uint64_t va, const void *src, size_t n) { return g_gpid >= 0 && onion_proc_copyin(g_gpid, va, src, n) == 0; }
+
+// ---------------- radio inject: ring in game memory (runs/radioinject/ri.c, state at RVA 0xE7C6E00) ----------------
+#define RI_STATE  0xE7C6E00u
+#define RI_MAGIC  0x53415249u                  /* "IRAS", written by the standalone payload (stock VI-Patch uses "IRAD") */
+#define RI_NFR    65536u                       /* ring frames */
+#define RI_BLK    0xC00u                       /* the cave's block before the ring data */
+#define RI_HIGH   (48000 * 3 / 10)             /* keep 0.3 s queued in the game */
+struct ri_st { uint64_t mallocfn, ring; uint32_t wpos, rpos, target, clock; float gain; uint32_t have, lock, ver; };
+static uint64_t g_ri_ring;                     /* ring we are writing to (0 = not ready) */
+static uint32_t g_ri_w;                        /* our write position (frames) */
+static uint32_t g_ri_flush;
+static double g_ri_log;
+#define RI_TITLE  0xE7C6CC0u                   /* song line text (192 B), shown under Custom through names key VIP_RADIO_SONG */
+static char g_ri_title[192];
+static void ri_title(void) {                   /* the current song name into the game (also after the game cleared it) */
+    if (g_gpid < 0) return;
+    struct ri_st st;
+    if (!ri_state(&st)) return;
+    size_t n = strnlen(g_ri_title, sizeof g_ri_title - 1);
+    char b[192]; memcpy(b, g_ri_title, n); b[n] = 0;
+    gwr(g_gbase + RI_TITLE, b, n + 1);
+}
+static int ri_state(struct ri_st *st) {
+    return grd(g_gbase + RI_STATE, st, sizeof *st) && st->ver == RI_MAGIC;
+}
+static void ri_gain(void) {
+    struct ri_st st;
+    if (!ri_state(&st)) return;
+    float gn = (float)(g_volume < 0 ? 0 : g_volume > 100 ? 100 : g_volume) / 100.0f / 32768.0f;
+    gwr(g_gbase + RI_STATE + 0x20, &gn, 4);
+}
+/* frames queued in the game, -1 = no ring yet (payload not installed / game not running) */
+static void lb_watch(uint32_t rpos, uint32_t queued);
+static long ri_fill(void) {
+    struct ri_st st;
+    if (g_gpid < 0 || !ri_state(&st) || !st.ring) { g_ri_ring = 0; return -1; }
+    if (st.ring != g_ri_ring) {                /* new ring (game start): continue where the cave reads */
+        g_ri_ring = st.ring; g_ri_w = st.rpos;
+        gwr(g_gbase + RI_STATE + 0x10, &g_ri_w, 4);
+        ri_gain();
+        ri_title();
+        L("inject: ring %llx, read pos %u, target %x", (unsigned long long)st.ring, st.rpos, st.target);
+    }
+    if (now_s() - g_ri_log > 60) {
+        g_ri_log = now_s();
+        ri_title();
+        uint32_t c[4] = {0}; grd(g_gbase + RI_STATE + 0x30, c, 16);
+        L("inject: w %u r %u target %x calls %u hits %u under %u allocs %u", g_ri_w, st.rpos, st.target, c[0], c[1], c[2], c[3]);
+    }
+    uint32_t q = g_ri_w - st.rpos;
+    if (q > RI_NFR) {                          /* the cave restarted from our position: start again there */
+        g_ri_w = st.rpos; gwr(g_gbase + RI_STATE + 0x10, &g_ri_w, 4); q = 0;
+    }
+    lb_watch(st.rpos, q);
+    return (long)q;
+}
+static void ri_pkt(uint8_t type, const void *data, int bytes) {
+    if (type == 5) { ri_gain(); return; }      /* volume: g_volume is already set */
+    if (type == 8) {                           /* next / previous: drop what is queued */
+        struct ri_st st;
+        if (!ri_state(&st)) return;
+        g_ri_flush++; gwr(g_gbase + RI_STATE + 0x40, &g_ri_flush, 4); return;
+    }
+    if (type != 2 || !g_ri_ring || bytes <= 0) return;
+    const uint8_t *p = data;
+    uint32_t n = (uint32_t)bytes / 4;
+    while (n) {
+        uint32_t at = g_ri_w & (RI_NFR - 1), k = RI_NFR - at < n ? RI_NFR - at : n;
+        if (!gwr(g_ri_ring + RI_BLK + (uint64_t)at * 4, p, (size_t)k * 4)) { L("inject: ring write failed"); g_ri_ring = 0; return; }
+        g_ri_w += k; p += k * 4; n -= k;
+    }
+    struct ri_st st;
+    if (!ri_state(&st)) return;
+    gwr(g_gbase + RI_STATE + 0x10, &g_ri_w, 4);
+}
+// 1 in a vehicle, 0 on foot, -1 unknown (no player ped yet / loading)
+// ---------------- live broadcast (idea from lowbit's viradio, PR #122) ----------------
+/* Custom runs like a real station: while nobody hears it (the game does not take music from the ring) its time keeps
+   going, so tuning back in lands where the station is now (maybe the next song). Time = the game clock (u32 ms at RVA
+   0xAD9857C, lowbit: stops in the pause menu, 1/10 speed under the radio wheel), so the pause menu holds the song.
+   The car with its engine running keeps taking music, so it never counts as away. */
+#define RVA_GAME_MS 0xAD9857Cu
+static uint32_t g_lb_rpos, g_lb_ms;
+static int g_lb_have, g_lb_away;
+static double g_lb_jump;                        /* > 0: seconds the station moved on while away */
+static void lb_watch(uint32_t rpos, uint32_t queued) {
+    uint32_t ms;
+    if (!grd(g_gbase + RVA_GAME_MS, &ms, 4)) { g_lb_have = 0; return; }
+    if (!g_lb_have) { g_lb_have = 1; g_lb_rpos = rpos; g_lb_ms = ms; g_lb_away = 0; return; }
+    if (rpos != g_lb_rpos) {
+        uint32_t away = ms - g_lb_ms;
+        if (g_lb_away && away > 1500 && away < 6u * 3600 * 1000) {
+            g_lb_jump = away / 1000.0;
+            L("broadcast: back on Custom after %.1f s (game time) away", g_lb_jump);
+        }
+        g_lb_rpos = rpos; g_lb_ms = ms; g_lb_away = 0;
+    } else if (queued >= RI_HIGH / 2 && ms - g_lb_ms > 1500) g_lb_away = 1;   /* full and nobody takes it */
+    else if (queued < RI_HIGH / 2) g_lb_ms = ms;                               /* we are behind, not them */
+}
+
+// ---------------- loudness levelling (idea from lowbit's viradio, PR #122) ----------------
+/* ITU-R BS.1770 integrated loudness (K-weighting, 400 ms blocks with 75 % overlap, gates -70 LUFS absolute and
+   -10 LU relative), measured once per song in the player's idle time and cached in loudness.txt. Each song is then
+   played at g_target LUFS (gain limited to -24..+6 dB), with a peak limiter so it never clips. */
+#define LOUD_CACHE DIR_ "/loudness.txt"
+static double g_lufs[MAXT];                     /* 0 = not measured yet, <= -99 = could not */
+static double g_dur[MAXT];                      /* seconds, 0 = unknown, < 0 = unreadable */
+static long g_fsize[MAXT];
+static long fsize(const char *p) { struct stat st; return stat(p, &st) ? -1 : (long)st.st_size; }
+static float track_gain(int i) {
+    if (g_target == 0) return 1.0f;
+    double l = i >= 0 && i < g_nt ? g_lufs[i] : 0, db;
+    if (l > -99 && l < 0) db = g_target - l;
+    else db = g_target + 8;                     /* not measured yet: a typical modern master (about -8 LUFS) */
+    if (db < -24) db = -24;
+    if (db > 6) db = 6;
+    return (float)pow(10, db / 20);
+}
+static double track_dur(int i) {
+    if (g_dur[i] == 0) {
+        unsigned r = 0, c = 0; vr_dec *d = vr_open(g_tracks[i], &r, &c);
+        unsigned long long n = d ? vr_length(d) : 0;
+        g_dur[i] = d && n && r ? (double)n / r : -1;
+        if (d) vr_close(d);
+    }
+    return g_dur[i];
+}
+static struct {
+    int track; vr_dec *d; unsigned rate, ch, hop, in_hop;
+    double b[3], a[3], ha[3], z[2][4], acc, *sub; size_t nsub, cap; long total;
+} g_m = { .track = -1 };
+static void meter_open(int i) {
+    memset(&g_m, 0, sizeof g_m);
+    g_m.track = i;
+    if (!(g_m.d = vr_open(g_tracks[i], &g_m.rate, &g_m.ch)) || !g_m.rate) return;
+    double fs = g_m.rate, f0 = 1681.974450955533, G = 3.999843853973347, Q = 0.7071752369554196;   /* stage 1: high shelf */
+    double K = sin(M_PI * f0 / fs) / cos(M_PI * f0 / fs), Vh = pow(10, G / 20), Vb = pow(Vh, 0.4996667741545416), a0 = 1 + K / Q + K * K;
+    g_m.b[0] = (Vh + Vb * K / Q + K * K) / a0; g_m.b[1] = 2 * (K * K - Vh) / a0; g_m.b[2] = (Vh - Vb * K / Q + K * K) / a0;
+    g_m.a[1] = 2 * (K * K - 1) / a0; g_m.a[2] = (1 - K / Q + K * K) / a0;
+    f0 = 38.13547087602444; Q = 0.5003270373238773;                                                 /* stage 2: high pass */
+    K = sin(M_PI * f0 / fs) / cos(M_PI * f0 / fs); a0 = 1 + K / Q + K * K;
+    g_m.ha[1] = 2 * (K * K - 1) / a0; g_m.ha[2] = (1 - K / Q + K * K) / a0;
+    g_m.hop = g_m.rate / 10;                     /* 100 ms sums: 4 make a 400 ms block, stepping 100 ms */
+}
+static double gated(void) {
+    double sum = 0, g = 0; size_t nb = 0, ng = 0;
+    for (size_t i = 3; i < g_m.nsub; i++) {
+        double p = (g_m.sub[i] + g_m.sub[i - 1] + g_m.sub[i - 2] + g_m.sub[i - 3]) / 4;
+        if (-0.691 + 10 * log10(p + 1e-20) > -70) { sum += p; nb++; }
+    }
+    if (!nb) return -100;
+    double rel = -0.691 + 10 * log10(sum / nb) - 10;
+    for (size_t i = 3; i < g_m.nsub; i++) {
+        double p = (g_m.sub[i] + g_m.sub[i - 1] + g_m.sub[i - 2] + g_m.sub[i - 3]) / 4, l = -0.691 + 10 * log10(p + 1e-20);
+        if (l > -70 && l > rel) { g += p; ng++; }
+    }
+    return ng ? -0.691 + 10 * log10(g / ng) : -100;
+}
+static void meter_finish(void) {
+    int i = g_m.track;
+    double l = g_m.d ? gated() : -100, dur = g_m.d && g_m.rate ? (double)g_m.total / g_m.rate : 0;
+    if (g_m.d) vr_close(g_m.d);
+    free(g_m.sub);
+    g_lufs[i] = l;
+    if (dur > 0) g_dur[i] = dur;
+    FILE *f = fopen(LOUD_CACHE, "a");
+    if (f) { fprintf(f, "%.2f %.3f %ld %s\n", l, dur, g_fsize[i], g_tracks[i]); fclose(f); }
+    L("loudness: %.1f LUFS, %.0f s: %s", l, dur, g_tracks[i]);
+    memset(&g_m, 0, sizeof g_m); g_m.track = -1;
+}
+/* a slice of work (about 16k frames): the next song without a value, starting with the one on air */
+static void meter_step(void) {
+    if (g_target == 0) return;
+    if (g_m.track < 0) {
+        for (int k = 0; k < g_nt && g_m.track < 0; k++) {
+            int i = (g_cur + k) % g_nt;
+            if (g_lufs[i] != 0) continue;
+            meter_open(i);
+            if (!g_m.d) meter_finish();          /* unreadable: stored as -100 */
+            else break;
+        }
+        if (g_m.track < 0) return;
+    }
+    static int16_t buf[2048 * 8];
+    for (int chunk = 0; chunk < 8; chunk++) {
+        long n = vr_read(g_m.d, buf, 2048);
+        if (n <= 0) { meter_finish(); return; }
+        g_m.total += n;
+        unsigned chs = g_m.ch > 2 ? 2 : g_m.ch;
+        for (long i = 0; i < n; i++) {
+            for (unsigned c = 0; c < chs; c++) {
+                double x = buf[i * g_m.ch + c] / 32768.0, *z = g_m.z[c];
+                double y1 = g_m.b[0] * x + z[0];
+                z[0] = g_m.b[1] * x - g_m.a[1] * y1 + z[1];
+                z[1] = g_m.b[2] * x - g_m.a[2] * y1;
+                double y2 = y1 + z[2];                 /* high pass: b = {1, -2, 1} */
+                z[2] = -2 * y1 - g_m.ha[1] * y2 + z[3];
+                z[3] = y1 - g_m.ha[2] * y2;
+                g_m.acc += y2 * y2;
+            }
+            if (++g_m.in_hop == g_m.hop) {
+                if (g_m.nsub == g_m.cap) {
+                    size_t cap = g_m.cap ? g_m.cap * 2 : 4096; double *np = realloc(g_m.sub, cap * sizeof *np);
+                    if (!np) { meter_finish(); return; }
+                    g_m.sub = np; g_m.cap = cap;
+                }
+                g_m.sub[g_m.nsub++] = g_m.acc / g_m.hop * (chs == 1 ? 2 : 1);   /* mono counts on both sides */
+                g_m.acc = 0; g_m.in_hop = 0;
+            }
+        }
+    }
+}
+static void load_loudness(void) {
+    for (int i = 0; i < g_nt; i++) g_fsize[i] = fsize(g_tracks[i]);
+    FILE *f = fopen(LOUD_CACHE, "r"); char line[700]; int hit = 0;
+    while (f && fgets(line, sizeof line, f)) {
+        double l, dur; long sz; int off = 0;
+        if (sscanf(line, "%lf %lf %ld %n", &l, &dur, &sz, &off) < 3 || !off) continue;
+        for (char *q = line; *q; q++) if (*q == '\r' || *q == '\n') { *q = 0; break; }
+        for (int i = 0; i < g_nt; i++)
+            if (!strcmp(g_tracks[i], line + off) && g_fsize[i] == sz) { g_lufs[i] = l; if (dur > 0) g_dur[i] = dur; hit++; }
+    }
+    if (f) fclose(f);
+    L("loudness: target %.1f LUFS, %d of %d songs known from loudness.txt", g_target, hit, g_nt);
+}
+
+static int in_vehicle(void) {
+    uint64_t ped = 0, words = 0, tbl = 0, cbase = 0, cstride = 0;
+    uint32_t id = 0, slots = 0, fl = 0;
+    uint16_t w = 0;
+    if (!grd(g_gbase + RVA_PED, &ped, 8) || !ped || !grd(ped + 0x9C, &id, 4)) return -1;
+    if ((id & 0x3E0000) != 0x60000) return -1;
+    if (!grd(g_gbase + RVA_ECS_STR, &slots, 4) || !grd(g_gbase + RVA_ECS_WRD, &words, 8) || !words) return -1;
+    uint32_t idx = (id & 0x1FFFF) * slots + ECS_SLOT_VEH;
+    if (!grd(words + (uint64_t)idx * 2, &w, 2)) return -1;
+    if (w == 0xFFFF) return 0;                 // no such component: on foot
+    if (!grd(g_gbase + RVA_ECS_TBL, &tbl, 8) || !tbl) return -1;
+    if (!grd(tbl + ECS_SLOT_VEH * 0x10, &cbase, 8) || !grd(tbl + ECS_SLOT_VEH * 0x10 + 8, &cstride, 8)) return -1;
+    if (!grd(w * cstride + cbase + 0x10, &fl, 4)) return -1;
+    return (fl & VEH_FLAG_IN) ? 1 : 0;
+}
+static int poll_game(void) {
+    double t = now_s();
+    if (t - g_gpoll < 0.25) return C_NONE;     // 4 reads a second
+    g_gpoll = t;
+    if (g_gpid < 0 || t - g_gchk > 3.0) {     // (re)find GTA VI every 3 s
+        g_gchk = t;
+        pid_t p = find_gta();
+        if (p != g_gpid) {
+            g_gpid = p;
+            g_inveh = -1;
+            g_gbase = 0x400000;
+            if (p >= 0) L("game: GTA VI pid %d (eboot base 0x400000, as in every VI-Patch log)", (int)p);
+            else L("game: GTA VI not running");
+        }
+    }
+    if (g_gpid < 0) { g_auto_pause = g_mode_car && !g_inject; apply_pause(); return C_NONE; }
+    if (t - g_vpoll >= 0.25) {
+        g_vpoll = t;
+        int v = in_vehicle();
+        if (v >= 0 && v != g_inveh) { L("vehicle: %s", v ? "in" : "out"); g_inveh = v; }
+    }
+    g_auto_pause = g_mode_car && g_inveh != 1 && !g_inject;   /* inject: the game decides where it is heard */
+    apply_pause();
+    return C_NONE;
+}
+
+static void apply_mode(void) {
+    g_auto_pause = g_mode_car && (g_gpid < 0 || g_inveh != 1) && !g_inject;
+    apply_pause();
+}
+
+// waits until the service has room (or a command arrives)
+static int wait_room(void) {
+    for (;;) {
+        int c = poll_cmd();
+        if (!c) c = poll_game();
+        if (c) return c;
+        if (g_paused) { g_lb_have = 0; meter_step(); usleep(20000); continue; }
+        if (g_inject) {                        /* no ring yet: wait (the cave allocates it on its first call) */
+            long q = ri_fill();
+            if (g_lb_jump > 0) return C_JUMP;
+            if (q >= 0 && q < RI_HIGH) return C_NONE;
+            double t0 = now_s(), want = q < 0 ? 0.1 : 0.02;
+            meter_step();                      /* idle time: measure loudness */
+            double left = want - (now_s() - t0);
+            usleep(left > 0.001 ? (useconds_t)(left * 1e6) : 1000);
+            continue;
+        }
+        long q = ping();
+        if (q < 0 || q < HIGH) return C_NONE;
+        usleep(20000);
+    }
+}
+
+// plays one track; returns the command that ended it (C_NONE = track finished)
+static double g_pos_s;                         /* seconds of the current song sent so far */
+static float g_lvl, g_lim = 1;                  /* song level gain (glides), limiter gain */
+static int play(const char *path, double start) {
+    unsigned rate = 0, ch = 0;
+    vr_dec *d = vr_open(path, &rate, &ch);
+    if (!d) { L("cannot open %s", path); return C_NONE; }
+    g_pos_s = 0;
+    if (start > 0.5 && !vr_seek(d, (unsigned long long)(start * rate))) g_pos_s = start;
+    g_lvl = track_gain(g_cur);
+    notify("📻 %s", title_of(path, g_title, sizeof g_title));
+    if (g_inject) { snprintf(g_ri_title, sizeof g_ri_title, "%s", g_title); ri_title(); }
+    L("playing %s (%u Hz, %u ch) at %.0f s, level %.2f", path, rate, ch, g_pos_s, g_lvl);
+    static int16_t in[CHUNK * 8];
+    static int16_t src[(CHUNK + 1) * 2];
+    static int16_t out[PKT * 2];
+    static float outf[PKT * 2];
+    double step = rate / 48000.0, pos = 0;
+    int k = 0, have_last = 0, cmd = C_NONE;
+    for (;;) {
+        long got = vr_read(d, in, CHUNK);
+        if (got <= 0) break;
+        // src[0] = last frame of the previous chunk, src[1..got] = this chunk, as stereo
+        if (!have_last) { src[0] = 0; src[1] = 0; }
+        for (long i = 0; i < got; i++) {
+            int l = in[i * ch], r = ch > 1 ? in[i * ch + 1] : l;
+            src[2 * (i + 1)] = (int16_t)l;
+            src[2 * (i + 1) + 1] = (int16_t)r;
+        }
+        if (!have_last) { src[0] = src[2]; src[1] = src[3]; have_last = 1; }
+        for (; pos < (double)got; pos += step) {             // linear resample to 48 kHz
+            int i = (int)pos;
+            double f = pos - i;
+            outf[2 * k] = (float)((1 - f) * src[2 * i] + f * src[2 * i + 2]);
+            outf[2 * k + 1] = (float)((1 - f) * src[2 * i + 1] + f * src[2 * i + 3]);
+            if (++k == PKT) {
+                if ((cmd = wait_room())) goto done;
+                /* level (glides to the measured value) and a peak limiter: never above 30000 */
+                float g0 = g_lvl, g1 = g_lvl + (track_gain(g_cur) - g_lvl) * 0.02f, peak = 0;
+                for (int j = 0; j < PKT * 2; j++) { float v = fabsf(outf[j]) * g1; if (v > peak) peak = v; }
+                if (peak * g_lim > 30000.0f) g_lim = 30000.0f / peak;
+                for (int j = 0; j < PKT; j++) {
+                    float g = (g0 + (g1 - g0) * j / PKT) * g_lim;
+                    for (int c = 0; c < 2; c++) { float v = outf[2 * j + c] * g; out[2 * j + c] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
+                }
+                g_lvl = g1; g_lim += (1.0f - g_lim) * 0.002f;
+                pkt(2, out, PKT * 4);
+                g_pos_s += (double)PKT / 48000.0;
+                k = 0;
+            }
+        }
+        pos -= (double)got;
+        src[0] = src[2 * got];
+        src[1] = src[2 * got + 1];
+    }
+    if (k) {
+        for (int j = 0; j < k * 2; j++) { float v = outf[j] * g_lvl * g_lim; out[j] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
+        pkt(2, out, k * 4);
+    }
+done:
+    vr_close(d);
+    return cmd;
+}
+
+int main(void) {
+    mkdir("/data/vi-patch", 0777);
+    mkdir(DIR_, 0777);
+    g_log = fopen(DIR_ "/radio.log", "w");
+    L("VI-Patch radio player v1");
+
+    int lock = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in la;
+    memset(&la, 0, sizeof la);
+    la.sin_family = AF_INET;
+    la.sin_port = htons(LOCK_PORT);
+    la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (lock < 0 || bind(lock, (struct sockaddr *)&la, sizeof la)) { notify("📻 radio already running"); return 1; }
+
+    g_logsock = socket(AF_INET, SOCK_DGRAM, 0);
+    la.sin_port = htons(47996);
+    if (bind(g_logsock, (struct sockaddr *)&la, sizeof la)) { close(g_logsock); g_logsock = -1; }
+
+    g_ctl = socket(AF_INET, SOCK_DGRAM, 0);
+    la.sin_port = htons(47995);
+    if (bind(g_ctl, (struct sockaddr *)&la, sizeof la)) { L("control port 47995 busy: cmd.txt only"); close(g_ctl); g_ctl = -1; }
+
+    load_settings();
+    scan(DIR_);
+    for (int u = 0; u < 8; u++) { char p[32]; snprintf(p, sizeof p, "/mnt/usb%d/radio", u); scan(p); }
+    if (!g_nt) { notify("📻 no music found in %s or USB:/radio", DIR_); return 1; }
+    qsort(g_tracks, g_nt, sizeof g_tracks[0], cmp);
+    if (g_shuffle) {
+        srand((unsigned)time(NULL));
+        for (int i = g_nt - 1; i > 0; i--) { int j = rand() % (i + 1); char *x = g_tracks[i]; g_tracks[i] = g_tracks[j]; g_tracks[j] = x; }
+    }
+    L("%d tracks, shuffle %d, volume %d, mode %s", g_nt, g_shuffle, g_volume, g_mode_car ? "car" : "always");
+    load_loudness();
+
+    g_inject = access(DIR_ "/tv.txt", F_OK) != 0;   /* default: the game's own radio; tv.txt = old ShellUI TV path */
+    if (g_inject) L("inject: music through the game's own radio (wave player), no TV service");
+    else if (vr_inject_service(Ls) < 0) { notify("📻 speaker service could not start (radio.log)"); return 1; }
+
+    g_sock = socket(AF_INET, SOCK_DGRAM, 0);
+    struct timeval tv = {.tv_sec = 0, .tv_usec = 200 * 1000};
+    setsockopt(g_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    memset(&g_to, 0, sizeof g_to);
+    g_to.sin_family = AF_INET;
+    g_to.sin_port = htons(9110);
+    g_to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    set_volume(g_volume);
+    pkt(1, NULL, 0);
+    apply_pause();                             /* starts Off unless autostart=1 */
+
+    int i = 0; double start = 0;
+    if (g_inject) {                            /* live broadcast: on air from a random song and point */
+        srand((unsigned)time(NULL) ^ (unsigned)getpid());
+        i = rand() % g_nt;
+        double d = track_dur(i);
+        start = d > 30 ? (rand() % 1000) / 1000.0 * (d - 20) : 0;
+        L("broadcast starts at song %d/%d, %.0f s in", i + 1, g_nt, start);
+    }
+    for (;;) {
+        g_cur = i;
+        int c = play(g_tracks[i], start);
+        start = 0;
+        if (c == C_STOP) break;
+        if (c == C_JUMP) {                     /* the station moved on while nobody listened */
+            double t = g_pos_s - (double)RI_HIGH / 48000.0 + g_lb_jump, total = 0;
+            g_lb_jump = 0;
+            pkt(8, NULL, 0);
+            for (int k = 0; k < g_nt; k++) { double d = track_dur(k); if (d > 0) total += d; }
+            if (total > 1 && t > total) t = fmod(t, total);
+            for (int guard = 0; guard < g_nt * 2; guard++) {
+                double d = track_dur(i);
+                if (d > 0 && t < d - 1) break;
+                t -= d > 0 ? d : 0;
+                if (t < 0) t = 0;
+                i = (i + 1) % g_nt;
+            }
+            start = t;
+            L("broadcast: on air now song %d/%d at %.0f s", i + 1, g_nt, start);
+            continue;
+        }
+        if (c == C_NEXT || c == C_PREV) pkt(8, NULL, 0);   // drop what is still queued of this track
+        i = c == C_PREV ? (i + g_nt - 1) % g_nt : (i + 1) % g_nt;
+    }
+    pkt(8, NULL, 0);
+    pkt(3, NULL, 0);
+    notify("📻 radio stopped");
+    drain_service_log();
+    return 0;
+}

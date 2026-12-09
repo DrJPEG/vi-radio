@@ -1,0 +1,7 @@
+build/
+dist/
+*.o
+*.elf
+*.bin
+.DS_Store
+Thumbs.db
