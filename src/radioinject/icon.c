@@ -11,7 +11,7 @@
  */
 typedef unsigned int u32; typedef unsigned long long u64;
 
-struct IC {                         /* bss 0xE7C6E50 (RVA), 0x28 bytes (0xE7C6E78 = RI_BLANK_ST) */
+struct IC {                         /* own block 0xE804190 (RVA), 0x28 bytes (0xE8041B8 = RI_BLANK_ST) */
     u32 req;                        /* +0x00 payload: 1 = make the image, 3 = make its texture; hook: 2 / 4 = taken */
     u32 done;                       /* +0x04 hook: 1 = image made, 2 = helper started, 4 = helper start failed; helper: 3 */
     u64 img;                        /* +0x08 hook: the image (0 = factory failed) */

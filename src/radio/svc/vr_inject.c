@@ -1,4 +1,4 @@
-// VI-Radio: put the speaker service into SceShellUI (OnionHEN Inject_Toolbox route),
+// VI-Patch radio: put the speaker service into SceShellUI (OnionHEN Inject_Toolbox route),
 // unless a copy already answers PING on 127.0.0.1:9110.
 #include <stdbool.h>
 #include <stdint.h>

@@ -46,6 +46,7 @@
 #else
 #include "patches.h"
 #endif
+#include "label_text.h"
 
 /* Standalone Custom Radio build: the in-game menu machinery is dormant until Phase 8. */
 #ifndef RADIO_MENU
@@ -247,6 +248,25 @@ static int apply_group(uint64_t base, const struct pgroup *g) {
     }
     return 0;
 }
+/* DIAG: which line of a group is neither the original nor ours (a foreign hook like ps5-fg-ng's text lookup) */
+static void log_mixed(uint64_t base, const struct pgroup *g) {
+    int nbad = 0;
+    for (int i = 0; i < g->n && nbad < 24; i++) {
+        static uint8_t cur[2048], o[2048];
+        const struct pline *l = &g->l[i];
+        hexb(l->orig, o, sizeof o);
+        if (phys_rw(base + l->rva, cur, l->n, 0)) { lg("%s: line %d rva %x unreadable", g->name, i, l->rva); continue; }
+        if (memcmp(cur, o, l->n)) {
+            char a[25], b[25];
+            int k; for (k = 0; k < 8 && k < l->n; k++) snprintf(a + 2 * k, 3, "%02x", cur[k]);
+            a[2 * k] = 0; for (k = 0; k < 8 && k < l->n; k++) snprintf(b + 2 * k, 3, "%02x", o[k]);
+            b[2 * k] = 0;
+            lg("%s: line %d rva %x not original: got %s want %s", g->name, i, l->rva, a, b);
+            nbad++;
+        }
+    }
+    if (nbad) lg("%s: %d line(s) not original (see above)", g->name, nbad);
+}
 
 /* ------------------------------------------------------------ FOV: /data/vi-radio/fov.txt, applied live */
 #define FOVCFG   DIR_ "/fov.txt"
@@ -322,25 +342,97 @@ static int64_t now_ms(void) {
 #define OWN_SZ    0x40000u
 #define OL_CAVE   0x8F69380u                  /* asm/ownload.asm (outside LPZ Framegen's 0x8F6A600..0x8F6BD31) */
 #define OL_SITE   0x8412402u                  /* CPad::Update after scePadReadState (the Gyro aim site) */
-#define OL_S      0xE7C6F60u                  /* {u64 mmap, u32 req, u32 prot, u64 result}; clear of ps5-fg's mv_pub at 0xe7c5500 */
-static const char OL_HEX[] = "5051b801000000b903000000f00fb10dd4db85055958755b50515256574150415141524153554889e54883e4f0488d3d4c6c8905be000004008b15addb8505b9125000004983c8ff4531c9ff158fdb850548890598db8505c70586db8505020000004889ec5d415b415a415941585f5e5a595883bbb005000000e90a904aff";
+#define OL_S      0xE7C54E8u                  /* {u64 mmap, u32 req, u32 prot, u64 result}; game bss below ps5-fg-auto's mv_pub: must be mapped BEFORE the own block exists */
+static const char OL_HEX[] = "5051b801000000b903000000f00fb10d5cc185055958755b50515256574150415141524153554889e54883e4f0488d3d4c6c8905be000004008b1535c18505b9125000004983c8ff4531c9ff1517c1850548890520c18505c7050ec18505020000004889ec5d415b415a415941585f5e5a595883bbb005000000e90a904aff";
 static const uint8_t OL_ORIG[7] = { 0x83, 0xbb, 0xb0, 0x05, 0x00, 0x00, 0x00 };   /* cmp dword [rbx+0x5b0], 0 */
+/* --- adaptive placement of the eboot-text caves (OL loader + icon hook) -----------------------------
+   ps5-fg-ng 1.0 fills the text padding 0x8F69300..0x8F6C000 with its own pieces at launch, so our
+   usual addresses may be taken. We read the padding, keep 32 B clear around every non-pad run (the
+   same rule as ps5-fg-ng's cave_layout.h) and place each blob at its usual address when free, else in
+   the first free 0x40-aligned stretch. Blob bytes + fixup table come from src/mk_textfix.py
+   (textfix.h); a fix is (field offset, instruction end, size, absolute target) and the new
+   displacement is target - (dest + end). */
+#include "textfix.h"
+#define TC_LO 0x8F69300u
+#define TC_HI 0x8F6C000u
+#define TC_MARGIN 32u
+#define TC_ALIGN 0x40u
+static uint8_t  g_tc_taken[TC_HI - TC_LO];
+static uint8_t  g_tc_pad;
+static int      g_tc_done;
+static uint32_t g_tc_va[TC_NBLOB];
+static void tc_mark(uint32_t va, uint32_t len) {
+    uint32_t a = va > TC_LO + TC_MARGIN ? va - TC_MARGIN : TC_LO;
+    uint64_t e = (uint64_t)va + len + TC_MARGIN; uint32_t b = e < TC_HI ? (uint32_t)e : TC_HI;
+    for (uint32_t x = a; x < b; x++) g_tc_taken[x - TC_LO] = 1;
+}
+static int tc_free(uint32_t va, uint32_t len) {
+    for (uint32_t x = va; x < va + len; x++) if (g_tc_taken[x - TC_LO]) return 0;
+    return 1;
+}
+static int tc_build_blob(unsigned i, uint32_t dest, uint8_t *out, int cap) {
+    int k, n = hexb(TCB[i].hex, out, cap);
+    if (n != (int)TCB[i].len) return -1;
+    for (k = 0; k < TCB[i].nfix; k++) {
+        const struct tcfix *f = &TCB[i].fix[k];
+        int32_t d = (int32_t)(f->target - (uint64_t)(dest + f->end));
+        memcpy(out + f->off, &d, f->size);
+    }
+    return n;
+}
+static int tc_write_blob(uint64_t base, unsigned i, uint32_t dest) {
+    uint8_t b[512]; int n = tc_build_blob(i, dest, b, sizeof b);
+    if (n < 0) { lg("Radio text: %s hex length wrong", TCB[i].name); return -1; }
+    return phys_rw(base + dest, b, (size_t)n, 1);
+}
+static int tc_ensure(uint64_t base) {
+    static uint8_t area[TC_HI - TC_LO];
+    int cnt[256], best, k;
+    if (g_tc_done) return 1;
+    if (phys_rw(base + TC_LO, area, sizeof area, 0)) { lg("Radio text: padding unreadable: caves not placed"); return 0; }
+    memset(cnt, 0, sizeof cnt);
+    for (uint32_t i = 0; i < sizeof area; i++) cnt[area[i]]++;
+    best = 0; for (k = 1; k < 256; k++) if (cnt[k] > cnt[best]) best = k;
+    g_tc_pad = (uint8_t)best;
+    memset(g_tc_taken, 0, sizeof g_tc_taken);
+    for (uint32_t i = 0; i < sizeof area;) {
+        if (area[i] == g_tc_pad) { i++; continue; }
+        uint32_t j = i + 1, zeros = 0;
+        for (uint32_t m = i; m < sizeof area && zeros < 16; m++) { zeros = area[m] != g_tc_pad ? 0 : zeros + 1; if (area[m] != g_tc_pad) j = m + 1; }
+        tc_mark(TC_LO + i, j - i); i = j;
+    }
+    for (unsigned i = 0; i < TC_NBLOB; i++) {
+        uint32_t len = TCB[i].len, p = 0;
+        if (TCB[i].prefer >= TC_LO && TCB[i].prefer + len <= TC_HI && tc_free(TCB[i].prefer, len)) p = TCB[i].prefer;   /* usual place, no alignment needed */
+        else for (uint32_t va = TC_LO; va + len <= TC_HI; va += TC_ALIGN) if (tc_free(va, len)) { p = va; break; }
+        if (!p) { lg("Radio text: no room for %s (%u B) in the padding: radio off", TCB[i].name, len); return 0; }
+        for (uint32_t x = p; x < p + len; x++) g_tc_taken[x - TC_LO] = 1;
+        g_tc_va[i] = p;
+        lg("Radio text: %s at 0x%x (%u B)%s", TCB[i].name, p, len, p == TCB[i].prefer ? " (usual place)" : " (moved: NG owns the usual place)");
+    }
+    g_tc_done = 1;
+    return 1;
+}
 static int g_own;                             /* 1 = the block is in this game process */
 static int g_own_pending;                     /* 1 = not made yet: own_tick waits for the game to finish starting */
 /* one call fn(OWN, OWN_SZ, prot, flags, -1, 0) through the loader on the pad thread (fn = mmap, or the exec test);
    0 = the game ran it (*res = rax), -1 = not run */
 static int own_load(uint64_t base, uint64_t mm, uint32_t prot, uint64_t *res) {
-    uint8_t cave[sizeof OL_HEX / 2], cur[sizeof cave], site[7];
-    int n = hexb(OL_HEX, cave, sizeof cave);
+    uint8_t cave[512], cur[512], site[7];
+    int n;
+    if (!tc_ensure(base)) return -1;
+    uint32_t ocave = g_tc_va[0];
+    n = tc_build_blob(0, ocave, cave, sizeof cave);
+    if (n <= 0) return -1;
     if (phys_rw(base + OL_SITE, site, 7, 0) || memcmp(site, OL_ORIG, 7)) {
         lg("Own block: pad site %x is not original (an older Gyro aim or another tool): no block", OL_SITE); return -1;
     }
-    if (phys_rw(base + OL_CAVE, cur, (size_t)n, 0)) return -1;
-    for (int i = 0; i < n; i++) if (cur[i] && cur[i] != cave[i]) { lg("Own block: loader cave %x not free", OL_CAVE); return -1; }
+    if (phys_rw(base + ocave, cur, (size_t)n, 0)) return -1;
+    for (int i = 0; i < n; i++) if (cur[i] != g_tc_pad && cur[i] != cave[i]) { lg("Own block: loader cave %x not free", ocave); return -1; }   /* pad byte = free */
     struct { uint64_t fn; uint32_t req, prot; uint64_t res; } st = { mm, 0, prot, 0 };
     uint32_t req = 1;
-    uint8_t jmp[7] = { 0xe9, 0, 0, 0, 0, 0x90, 0x90 }; int32_t rel = (int32_t)(OL_CAVE - (OL_SITE + 5)); memcpy(jmp + 1, &rel, 4);
-    if (phys_rw(base + OL_CAVE, cave, (size_t)n, 1) || phys_rw(base + OL_S, &st, sizeof st, 1) ||
+    uint8_t jmp[7] = { 0xe9, 0, 0, 0, 0, 0x90, 0x90 }; int32_t rel = (int32_t)(ocave - (OL_SITE + 5)); memcpy(jmp + 1, &rel, 4);
+    if (tc_write_blob(base, 0, ocave) || phys_rw(base + OL_S, &st, sizeof st, 1) ||
         phys_rw(base + OL_S + 8, &req, 4, 1) || phys_rw(base + OL_SITE, jmp, 7, 1)) {
         phys_rw(base + OL_SITE, (void *)OL_ORIG, 7, 1); lg("Own block: loader write failed"); return -1;
     }
@@ -357,6 +449,7 @@ static int own_load(uint64_t base, uint64_t mm, uint32_t prot, uint64_t *res) {
 }
 /* 1 = block ready, 0 = not (mods in it are skipped), -1 = libkernel not loaded yet (try again) */
 static int own_ensure(pid_t pid, uint64_t base) {
+    if (!g_tc_done) tc_ensure(base);   /* place the text caves even when the block survives from an earlier send */
     static uint8_t page[0x4000];
     uint64_t blk = base + OWN_RVA, mm = 0, r = (uint64_t)-1;
     g_own = 0;
@@ -437,10 +530,10 @@ __attribute__((unused)) static int ownrows_tick(void) {
     }
     return 1;
 }
-#define RQ_WEATHER 0xE7C7F20u
-#define RQ_TIME    0xE7C7F24u
-#define RQ_SEASON  0xE7C7F28u
-#define RQ_CYCLE   0xE7C7F2Cu
+#define RQ_WEATHER 0xE808600u
+#define RQ_TIME    0xE808604u
+#define RQ_SEASON  0xE808608u
+#define RQ_CYCLE   0xE80860Cu
 #define WFIX_KEY   0xE7C7F00u          /* Weather fix 3.3 state: key byte 0 = re-apply the chapter season next tick */
 #define W_         0xD796A00u
 
@@ -451,9 +544,10 @@ static uint64_t settings_obj(void) {
 }
 static int file_exists(const char *f) { FILE *x = fopen(f, "r"); if (x) fclose(x); return x != 0; }
 static void file_touch(const char *f) { FILE *x = fopen(f, "w"); if (x) fclose(x); }
+
 static int row_here(uint32_t rva, uint32_t key) { uint32_t w = 0; return !phys_rw(g_base + rva, &w, 4, 0) && w == key; }
-static int vireq_here(void) {                                     /* site 0x151BF2C = e9 <rel32 to 0x8F69400> */
-    uint8_t b[5] = {0}; int32_t rel = 0x8F69400 - (0x151BF2C + 5);
+static int vireq_here(void) {                                     /* site 0x151BF2C = e9 <rel32 to 0xE805000, own block> */
+    uint8_t b[5] = {0}; int32_t rel = 0xE805000 - (0x151BF2C + 5);
     return !phys_rw(g_base + 0x151BF2Cu, b, 5, 0) && b[0] == 0xE9 && !memcmp(b + 1, &rel, 4);
 }
 static void rq(uint32_t rva, uint32_t v) { phys_rw(g_base + rva, &v, 4, 1); }
@@ -1191,16 +1285,7 @@ static void gy_tick(void) {
 #define RC_LOG    RADIO_DIR "/custom.log"
 #define RC_CLONE  0xE7C6000u
 #define RC_HASH   0xF60CF1EAu        /* joaat("vip_radio_custom"); names table answers it with "Custom" */
-static int is_audio(const char *n) {
-    const char *d = strrchr(n, '.');
-    return d && (!strcasecmp(d, ".mp3") || !strcasecmp(d, ".flac") || !strcasecmp(d, ".wav") || !strcasecmp(d, ".ogg"));
-}
-static int dir_has_music(const char *p) {
-    DIR *d = opendir(p); struct dirent *e; int r = 0;
-    while (d && !r && (e = readdir(d))) if (e->d_name[0] != '.' && is_audio(e->d_name)) r = 1;
-    if (d) closedir(d);
-    return r;
-}
+#include "radio_scan.h"             /* #204: root + first-level album folders, same places the player scans */
 static int music_present(void) {
     if (dir_has_music(RADIO_DIR)) return 1;
     // Fallback: also check old VI-Patch radio directory for backward compatibility
@@ -1370,19 +1455,61 @@ static void rc_ui_entry(uint64_t obj, uint32_t tpl_hash) {
 /* Name (RADIO-SYSTEM.md sec. 11-13, live-proven capture): the wheel only works with real game text objects. After the
    UI entry write, a one-shot capture cave (runs\radiosys\capture2.asm, 179 B at CAP_CAVE) is chained in front of the
    payload names cave: site 0x1F6B340 e93b050007909090 -> e9bb020007909090. When the wheel asks key 0xFD094486, the cave
-   runs the original lookup and stores the object ptr (0xE7C7180), a hit count (0xE7C7188) and a copy (0xE7C7190).
+   runs the original lookup and stores the object ptr (0xE804300), a hit count (0xE804308) and a copy (0xE804310).
    v2: the cave itself writes "Custom\0" into that object's string right away (same checks: vtable VA 0xA7B7D20, >= 7
    chars; counter 0xE7C718C), so the first wheel view already reads "Custom". rc_fast (250 ms) then re-checks (or writes
    it if the cave did not) and puts the site back to the payload names jump. Other keys go to the names cave as before. */
 #define CAP_CAVE  0xE802300u     /* own memory block (was 0x8F6B600) */
-#define CAP_RES   0xE7C7180u
+#define CAP_RES   0xE804300u      /* ptr + hits + counters + two copies: 0x80 B (cave writes to +0x80) */
 #define CAP_SITE  0x1F6B340u
-static const char CAP_HEX[] = "81fe864409fd7405e9739576fa4883ec08e8900000004883c408ff05684efcff488905594efcff4885c07479515231c9488b140850488d05544efcff488914085883c10883f93072e7488b1031c950488b040a52488d15654efcff4889040a5a5883c10883f94072e5488d0db059bbfb483908752e488b50084885d2742531c9803c0a00741dffc183f90772f3c7024375737466c742046f6dc6420600ff05e94dfcff5a59c3554889e541574156e9958f76f3";
-static const uint8_t CAP_SITE_PAY[8] = { 0xe9, 0x3b, 0x05, 0x00, 0x07, 0x90, 0x90, 0x90 };   /* payload names jump */
+static const char CAP_HEX[] = "81fe864409fd7405e9f32e00004883ec08e8900000004883c408ff05e81f0000488905d91f00004885c07479515231c9488b140850488d05d41f0000488914085883c10883f93072e7488b1031c950488b040a52488d15e51f00004889040a5a5883c10883f94072e5488d0db059bbfb483908752e488b50084885d2742531c9803c0a00741dffc183f90772f3c7024375737466c742046f6dc6420600ff05691f00005a59c3554889e541574156e9958f76f3";
+static const uint8_t CAP_SITE_PAY[8] = { 0xe9, 0xbb, 0x9e, 0x89, 0x0c, 0x90, 0x90, 0x90 };   /* payload names jump */
 static const uint8_t CAP_SITE_NEW[8] = { 0xe9, 0xbb, 0x6f, 0x89, 0x0c, 0x90, 0x90, 0x90 };   /* site -> CAP_CAVE */
 static int g_rc_cap;                          /* 0 off, 1 waiting for the wheel, 2 done */
+/* The game's text lookup site 0x1F6B340 is contested: stock VI-Patch or ps5-fg-ng's Settings menu may own
+   it before us, so our names jump cannot be installed by the group. We install it here, once, chaining: the
+   site is pointed at our names cave (0xE805200), whose not-found path jumps to a 14-byte thunk we write at
+   RI_NAMES_THUNK - either the original prologue + a jump into the original body (site was original), or a
+   plain jump to the previous owner (site was a jump, e.g. ps5-fg-ng's cave, which replays the prologue). */
+static const uint8_t CAP_SITE_ORIG[8] = { 0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56 };  /* push rbp; mov rbp,rsp; push r15; push r14 */
+#define RI_NAMES_THUNK 0xE808700u
+static int ri_names_ok(void) {   /* our names cave (0xE805200) is written only when the g_names group applied */
+    for (size_t gi = 0; gi < sizeof GROUPS / sizeof GROUPS[0]; gi++) {
+        const struct pgroup *g = &GROUPS[gi];
+        for (int i = 0; i < g->n; i++) if (g->l[i].rva == 0xE805200u) {
+            static uint8_t e[8], c[8];
+            hexb(g->l[i].new_, e, sizeof e);
+            if (phys_rw(g_base + 0xE805200u, c, sizeof c, 0)) return 0;
+            return !memcmp(c, e, sizeof e);
+        }
+    }
+    return 0;
+}
+static void ri_names_site(void) {
+    uint8_t site[8], th[14];
+    if (!g_base || phys_rw(g_base + CAP_SITE, site, 8, 0)) return;
+    if (!ri_names_ok()) { lg("Radio: names cave not in place (g_names not applied): text-lookup site not installed"); return; }
+    if (site[0] == 0xe9) {
+        int32_t d; memcpy(&d, site + 1, 4);
+        uint32_t tgt = CAP_SITE + 5 + (uint32_t)(int32_t)d;
+        if (tgt == 0xE805200u || tgt == CAP_CAVE) return;    /* already ours, or the capture owns it now */
+        memset(th, 0x90, sizeof th);
+        th[0] = 0xe9; int32_t td = (int32_t)(tgt - (RI_NAMES_THUNK + 5)); memcpy(th + 1, &td, 4);
+        if (phys_rw(g_base + RI_NAMES_THUNK, th, sizeof th, 1)) return;
+        lg("Radio: names site chain: the previous owner is %x (ps5-fg-ng / stock VI-Patch)", tgt);
+    } else if (!memcmp(site, CAP_SITE_ORIG, 8)) {
+        memcpy(th, CAP_SITE_ORIG, 8); memset(th + 8, 0x90, 6);
+        th[8] = 0xe9; int32_t td = (int32_t)(0x1F6B348u - (RI_NAMES_THUNK + 13)); memcpy(th + 9, &td, 4);
+        if (phys_rw(g_base + RI_NAMES_THUNK, th, sizeof th, 1)) return;
+    } else {
+        lg("Radio: names site is neither the original nor a jump: not touched"); return;
+    }
+    if (phys_rw(g_base + CAP_SITE, (void *)CAP_SITE_PAY, 8, 1)) return;
+    lg("Radio: names site installed at 0x%x (chain to the previous owner if any)", CAP_SITE);
+}
 static void rc_cap_install(void) {
     uint8_t site[8], cave[179], cur[179];
+    ri_names_site();   /* install our text-lookup jump (chaining to NG/stock if they own it) */
     hexb(CAP_HEX, cave, sizeof cave);
     if (phys_rw(g_base + CAP_SITE, site, 8, 0) || memcmp(site, CAP_SITE_PAY, 8)) { lg("Radio: names site is not the payload names jump: name capture skipped"); return; }
     if (phys_rw(g_base + CAP_CAVE, cur, sizeof cur, 0)) { lg("Radio: capture cave area unreadable: name capture skipped"); return; }
@@ -1425,7 +1552,7 @@ static void rc_after_add(const char *part) {
     if (obj && tpl_hash) { rc_ui_entry(obj, tpl_hash); rc_cap_install(); }
     else lg("Radio: no radio object / template hash in custom.log: name entry skipped");
 }
-static int ri_wanted(void); static void ri_unlock(uint64_t obj);
+static int ri_wanted(void); static void ri_unlock(uint64_t obj); static void fic_load(void);   /* folders in Custom, defined below */
 static void rc_tick(void) {
     if (!radio_wanted()) return;
     {   /* every 30 s: the Custom radio guards (D4 random pick 0xE7C6F3C, next-skip 0xE7C6F50) */
@@ -1483,56 +1610,197 @@ static void rc_tick(void) {
 #define PAD0_HELD 0xE063660u
 static uint32_t g_pad_last;
 /* R2 / L2 with the radio wheel open on Custom = next / previous song (the wheel's own L1 / R1 change station). From
-   lowbit's viradio (PR #122, live-checked there): pad held R2 0x2, L2 0x1; wheel open = byte 0xADB71AC bit 0x04 (radio /
-   weapon wheel slow time; slow-motion abilities set it too) AND the game clock (u32 ms 0xAD9857C) running at 0.04..0.2 x
-   real time (the wheel slows the game to 1/10); Custom highlighted = the radio is tuned to it (the wheel retunes while
-   moving): [radio+0xF68] == Custom, radio on (+0x1008 == 1) with a playing emitter (+0xF90), game not paused
-   (0xADB71AD == 0). Press edge only; R2 / L2 (gas / brake in cars) do nothing outside that. Game-audio Custom only. */
+   lowbit's viradio (PR #122, live-checked there): pad held R2 0x2, L2 0x1. Radio wheel open (issue #139, by lowbit, PR #174:
+   the weapon wheel and slow-motion abilities set the same slow time bit 0x04 of 0xADB71AC, so R2 / L2 / L3 acted there
+   too): bit 0x04 AND the radio wheel's own station callback is registered on the radio (radio_wheel_open, below). Custom
+   highlighted: the wheel's newest entry is Custom's (wheel_custom_entry, below); and the radio is tuned to it:
+   [radio+0xF68] == Custom, radio on (+0x1008 == 1) with a playing emitter (+0xF90), game not paused (0xADB71AD == 0).
+   Press edge only; R2 / L2 (gas / brake in cars) do nothing outside that. Game-audio Custom only. */
 #define RVA_TIMEFLAGS 0xADB71ACu
-#define RVA_GAME_MS   0xAD9857Cu
-static uint64_t g_ri_st;                      /* the unlocked Custom station (radio inject, set in ri_unlock) */
-static int wheel_on_custom(void) {
-    static uint32_t ms0; static int64_t t0; static float rate = 1;
-    uint32_t ms = 0; uint8_t tf[2] = {0}; int64_t now = now_ms();
-    if (rc_rd(g_base + RVA_GAME_MS, &ms, 4) || rc_rd(g_base + RVA_TIMEFLAGS, tf, 2)) return 0;
-    if (!t0 || now - t0 >= 250) { if (t0 && now > t0) rate = (float)(uint32_t)(ms - ms0) / (float)(now - t0); t0 = now; ms0 = ms; }
-    if (!g_ri_st || !(tf[0] & 0x04) || tf[1] || !(rate > 0.04f && rate < 0.2f)) return 0;
-    uint64_t ro = 0, cur = 0, em = 0; uint8_t on = 0;
-    if (rc_rd(g_base + 0xDCEC6C0u, &ro, 8) || !ro || rc_rd(ro + 0xF68, &cur, 8) || rc_rd(ro + 0xF90, &em, 8) || rc_rd(ro + 0x1008, &on, 1)) return 0;
-    return cur == g_ri_st && on == 1 && em;
+/* Radio wheel open (lowbit, PR #174, console 2026-12-04). Scripts register station callbacks on the radio with native
+   0x6ACC3C0: radio object +0xD78 is their list (+0x10 u32 capacity, +0x14 u32 count, +0x18 entries), an entry is
+   {vtable, +0x8 i32 kind (1), +0xC u32 script thread, +0x10 u32 function handle, +0x14 i32 registration id}. The radio
+   wheel's script registers its callback in the frame the wheel opens and removes it in the frame it closes (all tabs,
+   cars and on foot); none in the weapon wheel, the phone, the pause menu or the map. The entry must be the wheel's: its
+   function handle (0x80000000 | heap << 28 | index << 4 | type, resolved like the game's 0x45A2A70: the heap's context is
+   one of the three at 0xABC28B8 with +0x17E8 == heap, its handle table of that type {u64 base, u32 capacity, u32 stride}
+   at +0x15A8 + type * 0x40, the slot's low 56 bits point to the object) names a script delegate: +0x8 type descriptor
+   0xA2AD150, +0x10 0, +0x18 u32 function reference = 0x0010A92E for the radio wheel. The registration id is remembered
+   while the wheel stays open. Read only; any read that fails or does not fit = not the radio wheel. */
+#define RO_CALLBACKS  0xD88u                  /* radio object: station callback list, {u32 capacity, u32 count, u64 entries} */
+#define RW_CB_VT      0xA2EE5A8u              /* vtable of a callback entry */
+#define RW_CB_FN      0x0010A92Eu             /* function reference of the radio wheel script's station callback */
+#define SCR_HEAPS     0xABC28B8u              /* the three script heap contexts */
+#define SCR_DELEGATE  0xA2AD150u              /* type descriptor of a script delegate */
+static uint32_t g_rw_cb;                      /* registration id of the radio wheel's callback while it is open; 0 = closed */
+static uint32_t cb_function(uint32_t h) {     /* the script function a callback's handle runs; 0 = none / not read */
+    uint64_t ctx[3] = {0}, slot = 0, d[4] = {0}; uint32_t heap = 0, idx = (h >> 4) & 0xFFFF;
+    struct { uint64_t base; uint32_t cap, stride; } t = {0};
+    if (!(h & 0x80000000u) || rc_rd(g_base + SCR_HEAPS, ctx, sizeof ctx)) return 0;
+    for (int i = 0; i < 3; i++) {
+        if (!ctx[i] || rc_rd(ctx[i] + 0x17E8, &heap, 4) || heap != ((h >> 28) & 7)) continue;
+        if (rc_rd(ctx[i] + 0x15A8 + (h & 0xF) * 0x40ull, &t, sizeof t) || !t.base || t.stride != 8 || idx >= t.cap ||
+            rc_rd(t.base + idx * 8ull, &slot, 8)) return 0;
+        slot &= 0x00FFFFFFFFFFFFFFull;
+        if (!slot || rc_rd(slot, d, sizeof d) || d[1] != g_base + SCR_DELEGATE || d[2]) return 0;
+        return (uint32_t)d[3];
+    }
+    return 0;
 }
+static int radio_wheel_open(uint64_t ro) {
+    struct { uint32_t cap, count; uint64_t arr; } l = {0};
+    struct { uint64_t vt; int32_t kind; uint32_t thread, fn, id; } e;
+    uint64_t ent[16];
+    if (rc_rd(ro + RO_CALLBACKS, &l, sizeof l) || !l.count || l.count > 16 || l.count > l.cap || !l.arr || rc_rd(l.arr, ent, l.count * 8ull)) return 0;
+    for (uint32_t i = 0; i < l.count; i++) {
+        if (!ent[i] || rc_rd(ent[i], &e, sizeof e) || e.vt != g_base + RW_CB_VT || e.kind != 1 || !e.id) continue;
+        if (e.id == g_rw_cb) return 1;
+        uint32_t fn = cb_function(e.fn);
+        if (fn == RW_CB_FN) { g_rw_cb = e.id; return 1; }
+    }
+    return 0;
+}
+static uint64_t g_ri_st;                      /* the unlocked Custom station (radio inject, set in ri_unlock) */
+static int g_rw_entry = -1;                   /* the radio wheel's highlighted entry; -1 = wheel closed / not known yet */
+static int g_rw_det;                          /* the one detection line was written this game (console test) */
+/* The wheel's own selection events, from the queued-script-event manager (live label, RADIO-INJECT.md sec. 8; upstream
+   vipatch.c:1932-1963): listener 0x2C790E9C, manager [RVA 0xE7688E0] (+0x10 lock, +0x30 bucket count low 28 bits, +0x38
+   buckets of 0x210 B: 16 control bytes + 16 entries {u64 key, u32 cap, u32 count, u32 head, u32 pad, u64 ring of 24-B
+   events}). Queue slot: +0 u32 key (+4 junk), +8 cap, +0xC count, +0x10 head (pop), +0x14 tail (push). Read only; any
+   read failing or not sane = no events. */
+#define LV_EVENTS 0xE7688E0u
+#define LV_LISTEN 0x2C790E9Cull
+#define LV_SELECT 0x984750E7u
+#define LV_LIST   0x25F3C684u                    /* low half of the event's list value; the high half changes per launch (console 2026-12-03: 0x282C0DFC / lowbit 0x0D2342B2) */
+#define RW_TAB    0x77D5B725u                    /* the wheel's own list value for a tab event */
+typedef struct { uint64_t key; uint32_t cap, count, head, tail; uint64_t ring; } lv_q;
+typedef struct { uint32_t id, index; uint64_t list; uint32_t zero, arg; } lv_ev;
+static uint64_t lv_queue(lv_q *q) {             /* the wheel's station-selection queue; 0 = not found / not sane */
+    uint64_t mgr = 0, tab = 0; uint32_t n = 0;
+    if (rc_rd(g_base + LV_EVENTS, &mgr, 8) || !mgr || rc_rd(mgr + 0x38, &tab, 8) || !tab || rc_rd(mgr + 0x30, &n, 4)) return 0;
+    n &= 0xFFFFFFF;
+    for (uint32_t b = 0; b < n && b < 64; b++) {
+        uint8_t bk[0x210];
+        if (rc_rd(tab + b * 0x210ull, bk, sizeof bk)) return 0;
+        for (int s = 0; s < 16; s++) {
+            memcpy(q, bk + 0x10 + s * 0x20, sizeof *q);
+            if (bk[s] < 0x80 && (uint32_t)q->key == (uint32_t)LV_LISTEN)
+                return q->cap && q->cap <= 64 && q->ring && q->head < q->cap && q->count <= q->cap ? tab + b * 0x210ull + 0x10 + s * 0x20ull : 0;
+        }
+    }
+    return 0;
+}
+/* the wheel's station list; Custom's index or -1 */
+static int lv_stations(uint64_t *st, uint32_t *wheel) {
+    uint64_t ro = 0; *wheel = 0;
+    if (rc_rd(g_base + 0xDCEC6C0u, &ro, 8) || !ro || rc_rd(ro + 0x964, wheel, 4) || *wheel < 2 || *wheel > 64 ||
+        rc_rd(ro + 0x40, st, *wheel * 8ull)) { *wheel = 0; return -1; }
+    for (uint32_t i = 0; i < *wheel; i++) if (st[i] == g_ri_st) return (int)i;
+    return -1;
+}
+/* #139 (lowbit, PR #174): Custom highlighted in the radio wheel, from the wheel's own events in its queue. Opening the
+   wheel queues {tab, entry}, a tab change {tab, entry}, L1 / R1 {entry}: LV_SELECT events with list low half 0x77D5B725
+   (tab) or LV_LIST (entry; on the RADIO tab its index in the station list +0x40). The ring keeps only the last cap events,
+   and other events (X = radio on / off, the weapon wheel) push ours out, so every poll applies the whole ring oldest to
+   newest on top of the last result: a tab event clears the entry, an entry event sets it. Cleared while the wheel is
+   closed. */
+static int wheel_custom_entry(void) {
+    lv_q q; lv_ev ev[64]; uint64_t st[64]; uint32_t wheel = 0;
+    if (lv_queue(&q) && !rc_rd(q.ring, ev, q.cap * sizeof ev[0]))
+        for (uint32_t k = 0; k < q.cap; k++) {
+            const lv_ev *e = &ev[(q.head + q.count + k) % q.cap];
+            if (e->id != LV_SELECT) continue;
+            if ((uint32_t)e->list == RW_TAB) g_rw_entry = -1;
+            else if ((uint32_t)e->list == LV_LIST) g_rw_entry = (int)e->index;
+        }
+    int idx = lv_stations(st, &wheel);
+    return idx >= 0 && g_rw_entry == idx;
+}
+static int wheel_on_custom(void) {
+    uint8_t tf[2] = {0}, on = 0; uint64_t ro = 0, cur = 0, em = 0;
+    if (!g_ri_st || rc_rd(g_base + RVA_TIMEFLAGS, tf, 2) || !(tf[0] & 0x04) || tf[1] || rc_rd(g_base + 0xDCEC6C0u, &ro, 8) || !ro ||
+        !radio_wheel_open(ro)) { g_rw_entry = -1; g_rw_cb = 0; return 0; }
+    int hl = wheel_custom_entry();            /* every poll while open: it follows the wheel's events */
+    if (rc_rd(ro + 0xF68, &cur, 8) || rc_rd(ro + 0xF90, &em, 8) || rc_rd(ro + 0x1008, &on, 1)) return 0;
+    int r = hl && cur == g_ri_st && on == 1 && em;
+    if (!g_rw_det) { g_rw_det = 1; lg("Radio: wheel on Custom detect: callback=%u slot=%d -> %d", g_rw_cb, g_rw_entry, r); }
+    return r;
+}
+/* folders in Custom (issues #131 / #149): rc_pad switches folders with L3; FIC_MAX, the state rc_pad uses and the
+   fic_save declaration come first here, the definitions sit with the radio-inject state below */
+#define FIC_MAX 16
+static int g_fic_n, g_fic_songs[FIC_MAX], g_fold;
+static char g_fic_name[FIC_MAX][64];
+static void fic_save(void);
+__attribute__((unused)) static void ip_folder_changed(void);
+static void ip_publish(void);          /* iconpick v3: publish the playlist's entry (defined with the icon block) */
 static void rc_pad(void) {
     if (!g_game || g_rc_state != 2 || !g_rc_play) { g_pad_last = 0; return; }
     uint32_t h = 0;
     if (rc_rd(g_base + PAD0_HELD, &h, 4)) return;
-    int nx = (h & 0x2200) == 0x2200, pv = (h & 0x8200) == 0x8200;
-    int was_nx = (g_pad_last & 0x2200) == 0x2200, was_pv = (g_pad_last & 0x8200) == 0x8200;
-    if (nx && !was_nx) { player_cmd("next"); lg("Radio: L3 + Right: next song"); }
-    if (pv && !was_pv) { player_cmd("prev"); lg("Radio: L3 + Left: previous song"); }
-    /* R2 0x2 / L2 0x1 (console-measured: held words 0x8002 / 0x8001 with the wheel open). A press counts only when ONE
-       trigger stays held for 2 polls (100 ms) - analog triggers flicker, which gave prev + next pairs - and then 400 ms
-       pass before the next skip. */
-    static uint32_t trig; static int trig_n; static int64_t trig_lock;
-    uint32_t t = h & 3;
-    if (t == 1 || t == 2) { if (t == trig) trig_n++; else { trig = t; trig_n = 1; } } else { trig = 0; trig_n = 0; }
-    if (trig_n == 2 && now_ms() >= trig_lock && wheel_on_custom()) {
-        int r2 = t == 2;
+    static int64_t wheel_seen;
+    int64_t now = now_ms();
+    int open = wheel_on_custom();             /* the radio wheel itself, not the weapon wheel (#174) */
+    if (open) wheel_seen = now;
+    int in_wheel = wheel_seen && now - wheel_seen <= 300;
+    if (in_wheel) {
+        /* L3 with the wheel open on Custom = next folder, wrapping round over the folders with songs (folders in
+           Custom, issues #131 / #149). User 2026-12-04: the wheel is held open with D-pad Left, so R3 there = R3 +
+           Left = Freecam; L3 instead. The L3 + D-pad song skip is off while the wheel is open (the wheel is held
+           open with D-pad Left, so L3 + Left would also be "previous song"); R2 / L2 below still skip songs there. */
+        if ((h & 0x200) && !(g_pad_last & 0x200) && g_fic_n > 1) {
+            int k = g_fold;
+            for (int i = 0; i < g_fic_n; i++) { k = (k + 1) % g_fic_n; if (g_fic_songs[k]) break; }
+            if (k != g_fold) {
+                char c[24]; int was = g_fold;
+                snprintf(c, sizeof c, "folder %d", k);
+                player_cmd(c); g_fold = k; ip_publish();
+                fic_save();
+                lg("Radio folders: switch to folder %d: entry published", k);
+                lg("Radio: wheel open on Custom: L3: folder %d -> %d (%s)", was, k, g_fic_name[k]);
+            }
+        }
+    } else {
+        /* L3 + D-pad Right / Left = next / previous song (the wheel is not open on Custom) */
+        int nx = (h & 0x2200) == 0x2200, pv = (h & 0x8200) == 0x8200;
+        int was_nx = (g_pad_last & 0x2200) == 0x2200, was_pv = (g_pad_last & 0x8200) == 0x8200;
+        if (nx && !was_nx) { player_cmd("next"); lg("Radio: L3 + Right: next song"); }
+        if (pv && !was_pv) { player_cmd("prev"); lg("Radio: L3 + Left: previous song"); }
+    }
+    /* R2 0x2 / L2 0x1 (console-measured: held words 0x8002 / 0x8001 with the wheel open). Issue #146 (R2 needed 2-3
+       presses): the detection ran only on a press -> the first press was dropped; now it runs every poll (rc_pad is
+       polled every 50 ms) and a press counts if the wheel was open on Custom within the last 300 ms. A press = one
+       trigger held 2 polls OR a quick tap (one trigger for 1 poll, then released). After a skip both triggers must be
+       up for 150 ms (analog flicker gave prev + next pairs), plus 400 ms between skips. */
+    static uint32_t trig; static int trig_n, trig_done, trig_in; static int64_t trig_lock, trig_up;
+    uint32_t t = h & 3; int fire = 0; uint32_t which = 0;
+    if (t == 1 || t == 2) {
+        if (t == trig) trig_n++; else { trig = t; trig_n = 1; trig_in = open; }   /* #174: the press began in the radio wheel */
+        trig_up = 0;
+        if (trig_n == 2 && !trig_done) { fire = 1; which = t; }
+    } else {
+        if (!t && trig && trig_n == 1 && !trig_done) { fire = 1; which = trig; }   /* quick tap, already released */
+        if (!t) { if (!trig_up) trig_up = now; if (now - trig_up >= 150) trig_done = 0; } else trig_up = 0;
+        trig = 0; trig_n = 0;
+    }
+    if (fire && now >= trig_lock && trig_in) {
+        int r2 = which == 2;
         player_cmd(r2 ? "next" : "prev");
-        trig_lock = now_ms() + 400;
+        trig_lock = now + 400; trig_done = 1;
         lg("Radio: wheel open on Custom: %s: %s song", r2 ? "R2" : "L2", r2 ? "next" : "previous");
     }
     g_pad_last = h;
 }
 /* Radio inject (RADIO-INJECT.md), default when Custom radio is on (tv.txt = old TV path): our songs through the game's own wave
    player. Cave runs/radioinject/ri.c (591 B at RI_CAVE) = slot 0 of the wave player vtable (RVA 0xA395598, original
-   GenerateFrame 0x6049F0). State bss 0xE7C6E00 (struct RS in ri.c): +0 game malloc, +0x18 target station sound id,
+   GenerateFrame 0x6049F0). State own block 0xE804140 (struct RS in ri.c): +0 game malloc, +0x18 target station sound id,
    +0x20 gain, +0x2C "IRAS". The player (vi-radio-pl.elf, inject mode) fills the ring the cave allocates.
    T1 (console-proven 2026-12-01): any car station. T2: Custom = the real hidden station 0xFD094486 ("Thrillbilly", list
    index 40) unlocked onto the wheel (asset +0x1 flags &= ~0x30, asset +0xC order = last, radio +0x978 = 1 list changed);
    target = its sound id (station +0x8, 52 live). No radiocustom clone in this mode. */
 #include "ri_cave.h"
 #define RI_CAVE  0xE802800u     /* own memory block (was 0x8F6B9A0) */
-#define RI_ST    0xE7C6E00u
+#define RI_ST    0xE804140u
 #define RI_VT    0xA395598u
 #define RI_GENF  0x6049F0u
 #define RI_MAGIC 0x53415249u   /* "IRAS": standalone-only; stock VI-Patch uses "IRAD" (0x44415249) so the two players cannot share a ring */
@@ -1544,6 +1812,53 @@ static uint64_t g_ri_st;                      /* the unlocked hidden station (T2
 static uint64_t g_ri_iconkey;                 /* Custom's wheel icon key (the donor's), 0 = none */
 #define RI_HASH 0xFD094486u
 #define RI_ICON_DONOR 0x914C61B6u                 /* hidden station whose wheel icon Custom borrows (lowbit's choice) */
+#define RI_FX_REF 0x0020283Cu                     /* the hidden station's effect reference (asset +0x2C), 01.002.001 */
+/* folders in Custom (issues #131 / #149): shared by rc_pad (L3 switches) and the folder code below */
+static int g_fic_n = 1, g_fic_i, g_fic_songs[FIC_MAX], g_fic_cover[FIC_MAX], g_fold, g_ip_pinned, g_ip_px;  /* g_ip_px: folder whose pixels the picture holds */
+static uint64_t g_fic_img[FIC_MAX], g_fic_tex[FIC_MAX], g_fic_ui[FIC_MAX];   /* image, grcTexture, UI texture per folder */
+static char g_fic_name[FIC_MAX][64];       /* folder names from folders.txt (for last-folder.txt) */
+
+static void fic_save(void) {                 /* remember the folder for the next game start (user 2026-12-04) */
+    FILE *f = fopen(DIR_ "/last-folder.txt", "w");
+    if (f) { fprintf(f, "%s\n", g_fic_name[g_fold]); fclose(f); }
+}
+
+static void fic_load(void) {                 /* folders.txt -> count, songs, cover flags; current = first with songs */
+    /* Idempotent: only load when we don't have valid folder data yet (g_fic_n <= 1) and folders.txt exists */
+    if (g_fic_n > 1) return;
+    if (access(DIR_ "/folders.txt", F_OK) != 0) return;
+    FILE *f = fopen(DIR_ "/folders.txt", "r"); char l[160]; int n = 0;
+    g_fic_n = 1; g_fic_songs[0] = 1; g_fic_cover[0] = 0;
+    if (f) {
+        if (fgets(l, sizeof l, f)) n = atoi(l);
+        if (n < 1) n = 1; if (n > FIC_MAX) n = FIC_MAX;
+        for (int k = 0; k < n; k++) { g_fic_songs[k] = 0; g_fic_cover[k] = 0; }
+        while (fgets(l, sizeof l, f)) {
+            int k = -1, s = 0, c = 0;
+            if (sscanf(l, "%d|%d|%d|", &k, &s, &c) == 3 && k >= 0 && k < n) {
+                g_fic_songs[k] = s; g_fic_cover[k] = c;
+                char *nm = strchr(l, '|'); if (nm) nm = strchr(nm + 1, '|'); if (nm) nm = strchr(nm + 1, '|');
+                if (nm) snprintf(g_fic_name[k], sizeof g_fic_name[k], "%s", nm + 1); else g_fic_name[k][0] = 0;
+                g_fic_name[k][strcspn(g_fic_name[k], "\r\n")] = 0;
+            }
+        }
+        fclose(f);
+        g_fic_n = n;
+    }
+    g_fold = 0; while (g_fold < g_fic_n - 1 && !g_fic_songs[g_fold]) g_fold++;
+    /* last-folder.txt = the folder picked last time (by name, so added / removed folders don't shift it) */
+    FILE *lf = NULL;
+    if (g_fic_n > 1) lf = fopen(DIR_ "/last-folder.txt", "r");
+    if (lf) {
+        char nm[64] = ""; if (fgets(nm, sizeof nm, lf)) nm[strcspn(nm, "\r\n")] = 0; fclose(lf);
+        for (int k = 0; nm[0] && k < g_fic_n; k++)
+            if (g_fic_songs[k] && !strcmp(nm, g_fic_name[k])) {
+                if (k != g_fold) { char c[24]; snprintf(c, sizeof c, "folder %d", k); player_cmd(c); g_fold = k; }
+                lg("Radio folders: last folder \"%s\" = folder %d", nm, k); break;
+            }
+    }
+    lg("Radio folders: %d folder(s), playing folder %d", g_fic_n, g_fold);
+}
 static int ri_wanted(void) { return access(RADIO_DIR "/tv.txt", F_OK) != 0; }   /* default; tv.txt = old ShellUI TV path */
 /* T2: unlock the hidden station onto the wheel; UI entry icon key cleared (empty box), name via the capture ("Custom") */
 static void ri_unlock(uint64_t obj) {
@@ -1566,6 +1881,14 @@ static void ri_unlock(uint64_t obj) {
     if (ord <= maxo) r |= rc_wr(as + 0xC, &nord, 4); else nord = ord;
     r |= rc_wr(obj + 0x978, &one, 1);
     lg("Radio inject: unlock flags %08x -> %08x, order %u -> %u (wheel max %u), list changed rc %d", fl, nfl, ord, nord, maxo, r);
+    /* Stereo (issue #160, by lowbit, PR #172): the station's settings name an effect (asset +0x2C; 139 of the 141 stations
+       have none) that the game puts on the station's stereo submix each time the radio starts it, and that effect plays its
+       left input on both sides: our right channel was lost after the wave player. No effect = stereo, like any game
+       station. Only the known reference is cleared; anything else is left as it is. */
+    uint32_t fx = 0, nofx = 0xFFFFFFFFu;
+    if (rc_rd(as + 0x2C, &fx, 4)) lg("Radio inject: station effect unreadable: left alone (Custom stays mono)");
+    else if (fx == RI_FX_REF) lg("Radio inject: station effect %08x -> none (stereo) rc %d", fx, rc_wr(as + 0x2C, &nofx, 4));
+    else if (fx != nofx) lg("Radio inject: station effect %08x is not the known one: left alone", fx);
     g_ri_st = st;
     /* UI entry of the station ([obj+8], 0x18 B {hash, text key, u64 icon keys, ..}): icon keys +8 = the donor station's
        (RI_ICON_DONOR, a station that is not on the wheel), else 0 = empty box. Idea from lowbit's viradio (PR #122). */
@@ -1633,14 +1956,16 @@ static void ri_install(void) {
        (unsigned long long)m, lib, (unsigned long long)cave_va, (unsigned long long)(g_base + RI_VT));
 }
 /* No song line under Custom (as in 1.9; user 2026-12-01: our song name is parked, RADIO-INJECT.md sec. 5). The game's
-   "current track of a station" 0x1B482B0 answers NULL (no track) for Custom: 20-byte cave RI_BLANK compares rdi with the
+   "current track of a station" 0x1B482B0 answers NULL (no track) for Custom: 37-byte cave RI_BLANK (v2, blank2.asm) compares rdi with the
    unlocked station pointer (bss RI_BLANK_ST, written here) and otherwise chains to the notrack cave 0xE802170
    (Custom radio group: site 0x1B482B0 -> 0xE802170). All 19 callers handle NULL. */
 #define RI_BLANK    0xE802400u     /* own memory block (was 0x8F6AFE0) */
-#define RI_BLANK_ST 0xE7C6E78u
+#define RI_BLANK_ST 0xE8041B8u
+#define RI_BLANK_HOP 0xE802438u  /* v2 blank cave's 2nd ptr: live label hop station, 0 = none (blank2.asm) */
 #define NOTRACK_SITE 0x1B482B0u
-static const uint8_t RI_BLANK_CODE[20] = { 0x48, 0x8b, 0x05, 0x71, 0x4a, 0xfc, 0xff, 0x48, 0x39, 0xc7, 0x75, 0x03, 0x31, 0xc0, 0xc3,
-                                           0xe9, 0x5c, 0xfd, 0xff, 0xff };
+static const uint8_t RI_BLANK_CODE[37] = { 0x48, 0x8b, 0x05, 0xb1, 0x1d, 0x00, 0x00, 0x48, 0x39, 0xc7, 0x74, 0x11, 0x48, 0x8b, 0x05,
+                                           0x25, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x08, 0x48, 0x39, 0xc7, 0x75, 0x03, 0x31,
+                                           0xc0, 0xc3, 0xe9, 0x4b, 0xfd, 0xff, 0xff };
 static const uint8_t RI_BLANK_JMP[7] = { 0xe9, 0x4b, 0xa1, 0xcb, 0x0c, 0x90, 0x90 };  /* site -> RI_BLANK */
 static int g_ri_blank;                        /* 0 not yet, 1 in, -1 off */
 static void ri_song(void) {
@@ -1649,7 +1974,7 @@ static void ri_song(void) {
     if (!phys_rw(g_base + RI_BLANK_ST, &cur, 8, 0) && cur != g_ri_st) phys_rw(g_base + RI_BLANK_ST, &g_ri_st, 8, 1);   /* also after the bss clear */
     if (g_ri_blank) return;
     g_ri_blank = -1;
-    uint8_t site[7], c[20];
+    uint8_t site[7], c[sizeof RI_BLANK_CODE];
     if (phys_rw(g_base + NOTRACK_SITE, site, 7, 0)) return;
     if (!memcmp(site, RI_BLANK_JMP, 7)) { g_ri_blank = 1; return; }
     // Log actual site bytes for debugging
@@ -1691,17 +2016,68 @@ static void ri_song(void) {
    Custom's name on the wheel is the game text object of key 0xFD094486 ({vtable VA 0xA7B7D20, char*}, captured by
    rc_cap_install / rc_cap_poll at CAP_RES). Its string pointer goes to one of two buffers of ours in free bss, used in
    turn so the game never reads a half-written text: "Custom~n~<song>" while the radio is on (~n~ = the game's line
-   break), "Custom" when off. The song name is the staging text vi-radio-pl.elf writes (0xE7C6CC0). The wheel builds the
+   break), "Custom" when off. The song name is the staging text vi-radio-pl.elf writes (0xE804000). The wheel builds the
    label when its selection changes, so a new song shows the next time the wheel moves onto Custom.
    First wheel view: the object has been at VA 0x80616726D10 on every launch (lowbit); while the capture waits, it is
    checked (class + the rest of "Thrillbilly Mud Club Radio") and filled into the capture slot, so rc_cap_poll finishes
    before anyone opens the wheel. Not that object: the capture waits for the wheel as before. */
-#define RI_STG     0xE7C6CC0u                    /* song name, written by vi-radio-pl.elf */
-#define RI_LBL_A   0xE7C6D80u
-#define RI_LBL_B   0xE7C6E80u
+#define RI_STG     0xE804000u                    /* song name, written by vi-radio-pl.elf */
+#define RI_LBL_A   0xE8040C0u
+#define RI_LBL_B   0xE8041C0u
 #define RI_LBL_N   0x80u
 #define RI_LBL_OBJ 0x80616726D10ull
 static uint64_t g_lbl_obj, g_lbl_orig; static char g_lbl_last[RI_LBL_N]; static int g_lbl_pre, g_lbl_on;
+/* PR #215: label re-arm machinery */
+static uint64_t g_lbl_good, g_lbl_lost;
+static uint32_t g_lbl_calls;
+static int g_lbl_rearms, g_lbl_bad, g_lbl_blips;
+static int64_t g_lbl_rearm_t, g_lbl_live_t, g_lbl_ran_t, g_lbl_seen_t;
+static int g_lv_req; static int64_t g_lv_req_t; static char g_lv_prev[RI_LBL_N];   /* live label: the text changed (lv_tick) */
+
+/* PR #215: ri_label_lost - called when the label object is lost or rebuilt */
+static void ri_label_lost(uint64_t obj, const char *why) {
+    uint32_t calls = 0;
+    phys_rw(g_base + RI_ST + 0x30, &calls, 4, 0);   /* RS call count at +0x30 */
+    int64_t now = now_ms();
+    if (g_lbl_live_t && now - g_lbl_live_t > 1000) {   /* payload suspended >1 s */
+        g_lbl_bad = 0; g_lbl_live_t = 0;
+    }
+    g_lbl_bad++;
+    /* require the game to have run (call count moving) within 1 s */
+    if (calls == g_lbl_calls && g_lbl_seen_t && now - g_lbl_seen_t > 1000) {
+        g_lbl_bad = 0; return;
+    }
+    g_lbl_calls = calls;
+    g_lbl_seen_t = now;
+    /* require 10 s of continuous wrongness */
+    if (g_lbl_bad < 10) return;
+    if (obj == g_lbl_lost) return;   /* log once per object */
+    g_lbl_lost = obj;
+    lg("Radio inject: wheel label object %llx %s", (unsigned long long)obj, why);
+    /* re-arm: only while re-arms < 30, at most once per 10 s, and only while site bytes still equal CAP_SITE_PAY */
+    if (g_lbl_rearms < 30 && now - g_lbl_rearm_t >= 10000) {
+        uint8_t site[8];
+        if (!phys_rw(g_base + CAP_SITE, site, 8, 0) && !memcmp(site, CAP_SITE_PAY, 8)) {
+            rc_cap_install();
+            g_lbl_rearms++;
+            g_lbl_rearm_t = now;
+            lg("Radio inject: re-armed name capture (re-arms %d)", g_lbl_rearms);
+        }
+    }
+}
+
+/* PR #215: ri_label_fine - called when the label is fine */
+static void ri_label_fine(uint64_t obj) {
+    if (g_lbl_blips < 10) {
+        lg("Radio inject: wheel label fine on object %llx", (unsigned long long)obj);
+        g_lbl_blips++;
+    }
+    g_lbl_bad = 0;
+    g_lbl_live_t = 0;
+    g_lbl_good = obj;
+    g_lbl_lost = 0;
+}
+
 static void ri_label(void) {
     if (g_rc_cap == 1 && !g_lbl_pre) {             /* first view: fill the capture slot ourselves (lowbit) */
         uint32_t hits = 0; uint64_t vt = 0, str = 0; char tail[20] = {0};
@@ -1714,10 +2090,28 @@ static void ri_label(void) {
     }
     if (g_rc_cap != 2) return;
     uint64_t obj = 0, vt = 0, str = 0, a = g_base + RI_LBL_A, b = g_base + RI_LBL_B;
-    if (phys_rw(g_base + CAP_RES, &obj, 8, 0) || !obj || rc_rd(obj, &vt, 8) || vt != g_base + 0xA7B7D20u - 0x400000u || rc_rd(obj + 8, &str, 8) || !str) return;
+    if (phys_rw(g_base + CAP_RES, &obj, 8, 0)) return;
+    if (!obj || rc_rd(obj, &vt, 8)) { ri_label_lost(obj, "is gone (unreadable): the game rebuilt its text"); return; }
+    if (vt != g_base + 0xA7B7D20u - 0x400000u || rc_rd(obj + 8, &str, 8) || !str) { ri_label_lost(obj, "is no text object any more: the game rebuilt its text"); return; }
     int mine = str == a || str == b;
     if (obj != g_lbl_obj) { g_lbl_obj = obj; g_lbl_orig = 0; g_lbl_last[0] = 0; }
-    if (!mine) { g_lbl_orig = str; g_lbl_last[0] = 0; lg("Radio inject: wheel label object %llx (string %llx)", (unsigned long long)obj, (unsigned long long)str); }
+    if (!mine) {   /* take the object only while it still holds the hidden station's own name: if the game reused it for
+                      another text (mixed wheel names, user 2026-12-03), writing would put "Custom" on that other name */
+        char cur[128] = {0}; static uint64_t warned;
+        int rr = rc_rd(str, cur, sizeof cur - 1);   /* its own name, or "Custom" written into it in place (rc_cap_poll) */
+        if (rr || !label_text_is_custom(cur, sizeof cur)) {
+            if (warned != str) {
+                warned = str;
+                for (size_t i = 0; i < sizeof cur - 1; i++) if ((unsigned char)cur[i] < 0x20) cur[i] = '.';
+                lg("Radio inject: wheel label object %llx now holds \"%s\" (string %llx): not Custom's, not written", (unsigned long long)obj, cur, (unsigned long long)str);
+            }
+            if (obj == g_lbl_good) ri_label_lost(obj, "was reused for another text");
+            return;
+        }
+        g_lbl_orig = str; g_lbl_last[0] = 0;
+        lg("Radio inject: wheel label object %llx (string %llx)", (unsigned long long)obj, (unsigned long long)str);
+    }
+    ri_label_fine(obj);                          /* the label works with this object (PR #215) */
     /* radio on (any station, like the game's stations) held 0.5 s, and a song name from the player */
     uint64_t ro = 0; uint8_t on = 0; char song[128] = {0}, t[RI_LBL_N], now[RI_LBL_N];
     rc_rd(g_base + 0xDCEC6C0u, &ro, 8); if (ro) rc_rd(ro + 0x1008, &on, 1);
@@ -1725,17 +2119,15 @@ static void ri_label(void) {
     if (on != seen) { seen = on; seen_t = now_ms(); }
     if (now_ms() - seen_t >= 500) g_lbl_on = seen == 1;
     phys_rw(g_base + RI_STG, song, sizeof song - 1, 0);
-    if (g_lbl_on) {                     /* R2 / L2 hint with the game's own glyphs (lowbit's label) */
-        static const char hint[] = "~n~~INPUT_SCRIPT_LT~ ~INPUT_SCRIPT_RT~ Skip song";
-        size_t room = RI_LBL_N - 1 - 9 - (sizeof hint - 1);
-        if (song[0]) {
-            size_t n = strnlen(song, sizeof song - 1);
-            if (n > room) { n = room; while (n && ((unsigned char)song[n] & 0xC0) == 0x80) n--; }
-            song[n] = 0;
-            snprintf(t, sizeof t, "Custom~n~%s%s", song, hint);
-        } else {
-            snprintf(t, sizeof t, "Custom~n~Unknown Song%s", hint);
-        }
+    if (g_lbl_on && song[0]) {                     /* R2 / L2 hint with the game's own glyphs (lowbit's label) */
+        static const char hint[] = "~n~~n~~INPUT_SCRIPT_LT~ ~INPUT_SCRIPT_RT~ Skip song";   /* empty line: buttons apart from the song */
+        /* the player writes the lines itself (<= 80 bytes): station or folder ~n~ title [~n~ artist]; an older player
+           wrote one line "Artist - Title" without a ~n~, then "Custom" goes on top as before */
+        int lines = strstr(song, "~n~") != NULL;
+        size_t room = RI_LBL_N - 1 - (lines ? 0 : 9) - (sizeof hint - 1), n = strnlen(song, sizeof song - 1);
+        if (n > room) { n = room; while (n && ((unsigned char)song[n] & 0xC0) == 0x80) n--; while (n && song[n - 1] == '~') n--; }
+        song[n] = 0;
+        snprintf(t, sizeof t, lines ? "%s%s" : "Custom~n~%s%s", song, hint);
     } else snprintf(t, sizeof t, "Custom");
     size_t l = strlen(g_lbl_last) + 1;                 /* the bss clear or the capture cave wrote over our text: again */
     if (mine && g_lbl_last[0] && (rc_rd(str, now, l) || memcmp(now, g_lbl_last, l))) g_lbl_last[0] = 0;
@@ -1743,7 +2135,241 @@ static void ri_label(void) {
     uint64_t buf = str == a ? b : a;
     if (phys_rw(buf, t, strlen(t) + 1, 1) || rc_wr(obj + 8, &buf, 8)) { lg("Radio inject: wheel label write failed"); return; }
     strcpy(g_lbl_last, t);
+    if (mine) phys_rw(str, t, strlen(t) + 1, 1);      /* the old buffer too: a view still holding the old pointer shows the
+                                                          new song, not the previous one (flicker, console 2026-12-03) */
     lg("Radio inject: wheel label \"%s\"", t);
+    /* live label v3: only a new SONG starts a hop (both texts carry a song); "Custom" <-> "Custom~n~song" (the radio
+       switching off/on while the player scrolls the wheel) never does (console 2026-12-03: hops during scrolling) */
+    if (g_lv_prev[0] && strcmp(t, g_lv_prev) && strstr(t, "~n~") && strstr(g_lv_prev, "~n~")) { g_lv_req = 1; g_lv_req_t = now_ms(); }   /* both carry a song */
+    snprintf(g_lv_prev, sizeof g_lv_prev, "%s", t);
+}
+/* Station bitmap (own block RI_BM, ri.c v2): every station sound id marked here gets our music in the inject cave, besides
+   RS.target. Used by the live label hop (the neighbour plays our song during the hop = no blip of its own music) and by
+   the folder stations. A local copy; written whole when it changes and checked again every second (the own block is
+   new at every game start). */
+#define RI_BM 0xE802C00u
+static uint8_t g_rbm[128]; static int g_rbm_dirty = 1; static int64_t g_rbm_chk;
+static void rbm_set(uint32_t id, int on) {
+    if (id >= 1024) return;
+    uint8_t b = g_rbm[id >> 3], m = (uint8_t)(1u << (id & 7)), nb = on ? (uint8_t)(b | m) : (uint8_t)(b & ~m);
+    if (nb != b) { g_rbm[id >> 3] = nb; g_rbm_dirty = 1; }
+}
+static void rbm_sync(void) {
+    int64_t now = now_ms();
+    if (!g_rbm_dirty && now - g_rbm_chk < 1000) return;
+    g_rbm_chk = now;
+    uint8_t cur[128];
+    if (!g_rbm_dirty && !phys_rw(g_base + RI_BM, cur, sizeof cur, 0) && !memcmp(cur, g_rbm, sizeof cur)) return;
+    if (!phys_rw(g_base + RI_BM, g_rbm, sizeof g_rbm, 1)) g_rbm_dirty = 0;
+}
+static uint32_t g_lv_mute = 0xFFFF; static int64_t g_lv_mute_end; static int g_lv_blankhop;   /* the hop station's sound id while it plays our song */
+static void lv_mute(uint64_t st) {
+    uint16_t id = 0xFFFF;
+    if (g_lv_mute != 0xFFFF) { rbm_set(g_lv_mute, 0); g_lv_mute = 0xFFFF; }
+    if (st && !rc_rd(st + 8, &id, 2) && id != 0xFFFF && id != (uint16_t)g_ri_target) { g_lv_mute = id; rbm_set(id, 1); }
+    if (g_ri_blank == 1 && st && !phys_rw(g_base + RI_BLANK_HOP, &st, 8, 1)) g_lv_blankhop = 1;   /* no song line for it while the hop runs */
+    g_lv_mute_end = 0;
+    rbm_sync();
+    lg("Radio live label: hop station sound id %u plays our song", g_lv_mute);
+}
+static void lv_unmute_tick(void) {      /* 1.5 s after the hop ended; at once when the player is on that station by choice */
+    if (g_lv_mute == 0xFFFF) {
+        if (g_lv_blankhop) { uint64_t z = 0; if (!phys_rw(g_base + RI_BLANK_HOP, &z, 8, 1)) g_lv_blankhop = 0; }
+        return;
+    }
+    int64_t now = now_ms();
+    if (!g_lv_mute_end) g_lv_mute_end = now + 1500;
+    uint64_t ro = 0, c = 0; uint16_t id = 0xFFFF;
+    if (!rc_rd(g_base + 0xDCEC6C0u, &ro, 8) && ro && !rc_rd(ro + 0xF68, &c, 8) && c && !rc_rd(c + 8, &id, 2) && id == g_lv_mute) g_lv_mute_end = now;
+    if (now < g_lv_mute_end) return;
+    rbm_set(g_lv_mute, 0); g_lv_mute = 0xFFFF; rbm_sync();
+    if (g_lv_blankhop) { uint64_t z = 0; if (!phys_rw(g_base + RI_BLANK_HOP, &z, 8, 1)) g_lv_blankhop = 0; }   /* its song line back */
+    lg("Radio live label: hop station back to its own music");
+}
+/* Live label (RADIO-INJECT.md sec. 8; the queue, its slot layout, the wheel's station list and wheel_on_custom are
+   above): the wheel builds a station's label only on a selection change, queued as a script event for listener
+   0x2C790E9C. A new song text (ri_label, only when both texts carry a song) = a request; lv_tick serves it when the
+   wheel has sat on Custom quietly for 0.15 s (queue empty with its head unchanged, buttons quiet), by queueing one
+   event for Custom itself (radio.txt live_label=2, default: same-station refresh) or for the neighbour
+   (live_label=1), then following it to the end: the wheel rebuilds the label at once. Each write re-reads the queue
+   before and after the slot; any difference = the wheel pushed: our event is not used / theirs stands. An event not
+   served in 2 s is taken back out, never left to fire later. Verify: radio on the station of the wheel's last own
+   event; still wrong = off for this game. At most one hop per label text, 0.7 s apart; 2 failures = off for this
+   game; any read failing = nothing written. */
+#define LV_PAD_RX 0xE063670u                      /* pad 0 +0x40 RX, +0x44 RY floats (GYRO-SYSTEM.md; right stick verified) */
+static int g_lv_cfg = -1, g_lv_off;              /* radio.txt live_label (read once per game); 1 = off for this game */
+static struct {
+    int stage, fails, heal; int64_t t, open_t, pad_t, q_t, last_hop;
+    uint32_t pad_last, q_head, q_cap, head0, idx, other;
+    uint64_t entry, ring, neighbour, list; char done_for[RI_LBL_N];   /* list = the wheel's own value, copied */
+} g_lv;
+static void lv_reset(void) { memset(&g_lv, 0, sizeof g_lv); g_lv_cfg = -1; g_lv_off = 0; g_lv_req = 0; g_lv_prev[0] = 0; }
+static int lv_cfg(void) {
+    if (g_lv_cfg >= 0) return g_lv_cfg;
+    /* default 2 (console 2026-12-04: the same-station refresh is smooth, ~65 ms, names stay right with the tail fix);
+       radio.txt live_label=0 off, 1 = the old neighbour hop */
+    FILE *f = fopen(RADIO_DIR "/radio.txt", "r"); char l[128];
+    g_lv_cfg = 2;
+    /* 1 = hop via the neighbour station; 2 = one "focus Custom" event for Custom itself (no hop, no flicker; test
+       2026-12-04: the game's own list code re-sends focus for the current index to refresh, LVBUG.md) */
+    if (f) { while (fgets(l, sizeof l, f)) if (!strncmp(l, "live_label=", 11)) { int v = atoi(l + 11); g_lv_cfg = v == 1 || v == 2 ? v : 0; } fclose(f); }
+    lg("Radio live label: %s (radio.txt live_label=%d)", g_lv_cfg == 2 ? "on, same-station refresh" : g_lv_cfg ? "on, hop" : "off", g_lv_cfg);
+    return g_lv_cfg;
+}
+/* newest station selection in the ring (an X press queues 0xB841988C after it: lowbit, PR #175); 0 = found */
+static int lv_last_sel(const lv_q *q, lv_ev *out) {
+    for (uint32_t k = 1; k <= q->cap; k++) {
+        lv_ev e; if (rc_rd(q->ring + (uint64_t)((q->tail + q->cap - k) % q->cap) * sizeof e, &e, sizeof e)) return -1;
+        if (e.id == LV_SELECT && (uint32_t)e.list == LV_LIST) { *out = e; return 0; }
+    }
+    return -1;
+}
+static uint64_t lv_cur(void) { uint64_t ro = 0, c = 0; if (rc_rd(g_base + 0xDCEC6C0u, &ro, 8) || !ro || rc_rd(ro + 0xF68, &c, 8)) return 0; return c; }
+/* one event into the EMPTY queue at head: 0 = ours is in (pending or taken), -1 = nothing done, -2 = the wheel pushed too */
+static int lv_put(uint32_t index, uint32_t head, uint32_t cap) {
+    lv_q q; uint64_t e = lv_queue(&q);
+    if (!e || e != g_lv.entry || q.count || q.head != head || q.tail != head || q.cap != cap || q.ring != g_lv.ring) return -1;
+    lv_ev ev = { LV_SELECT, index, g_lv.list, 0, 7 }, chk; uint32_t one = 1, nt = (head + 1) % cap;
+    uint64_t slot = q.ring + (uint64_t)head * sizeof ev;              /* = ring[tail] (healthy, empty queue) */
+    if (rc_wr(slot, &ev, sizeof ev)) return -1;                   /* slot first: the dispatcher reads it only once count = 1 */
+    if (lv_queue(&q) != e || q.count || q.head != head || q.tail != head) return -1;   /* the wheel pushed meanwhile */
+    if (rc_wr(e + 0x14, &nt, 4) == -1) return -1;                 /* tail + 1, like the game's push */
+    if (rc_wr(e + 12, &one, 4) == -1) return -1;                  /* -2 = read back differs (taken already): checked below */
+    if (lv_queue(&q) != e || rc_rd(slot, &chk, sizeof chk) || memcmp(&chk, &ev, sizeof ev)) return -2;
+    if (!((q.count == 1 && q.head == head) || (!q.count && q.head == (head + 1) % cap))) return -2;
+    return 0;
+}
+/* our pending event out again (count 1 -> 0) while it is still the only one, unserved; 0 = taken out */
+static int lv_retract(uint32_t head) {
+    lv_q q; lv_ev chk; uint32_t zero = 0;
+    if (lv_queue(&q) != g_lv.entry || q.count != 1 || q.head != head ||
+        rc_rd(q.ring + (uint64_t)head * sizeof chk, &chk, sizeof chk) || chk.id != LV_SELECT || chk.index != g_lv.other) return -1;
+    kernel_proc_copyin(g_pid, &zero, (intptr_t)(g_lv.entry + 12), 4);
+    kernel_proc_copyin(g_pid, &head, (intptr_t)(g_lv.entry + 0x14), 4);   /* tail back too */
+    return lv_queue(&q) == g_lv.entry && !q.count && q.head == head && q.tail == head ? 0 : -1;
+}
+static int lv_input_idle(int64_t now) {
+    uint32_t h = 0; float rs[2] = {0};
+    if (rc_rd(g_base + PAD0_HELD, &h, 4) || rc_rd(g_base + LV_PAD_RX, rs, 8)) { g_lv.pad_t = now; return 0; }
+    (void)rs;   /* v3b: the stick may stay pushed toward Custom (the wheel's own selection; a move of the highlight is
+                   caught by the queue / last-event checks); only buttons count, L2 / R2 must be up */
+    if (h != g_lv.pad_last || (h & 3)) { g_lv.pad_last = h; g_lv.pad_t = now; }
+    return now - g_lv.pad_t >= 150;                 /* v4: no button change for 0.15 s */
+}
+static void lv_fail(const char *why) {
+    lg("Radio live label: %s", why);
+    g_lv.stage = 0;
+    if (++g_lv.fails >= 2 && !g_lv_off) { g_lv_off = 1; lg("Radio live label: off for this game (2 failures)"); }
+}
+static void lv_to_verify(int64_t now, const char *why) { if (why) lg("Radio live label: %s", why); g_lv.stage = 3; g_lv.t = now; }
+/* every 50 ms (game loop), Custom by radio inject only */
+static void lv_tick(void) {
+    if (!g_game || g_rc_state != 2 || g_ri != 1 || !g_ri_st) { g_lv_req = 0; g_lv.stage = 0; return; }
+    rbm_sync();
+    if (!g_lv.stage) lv_unmute_tick();
+    if (g_lv_off || !lv_cfg()) { g_lv_req = 0; g_lv.stage = 0; return; }
+    int64_t now = now_ms();
+    int open = wheel_on_custom(), idle = lv_input_idle(now);
+    if (!open) g_lv.open_t = now;
+    lv_q q; uint64_t e = lv_queue(&q);
+    {   /* guard (2026-12-04): empty queue with head != tail = broken by an old push (ours before this fix, or an earlier
+           payload in this game): head = tail, only when the same values were seen on the previous tick too (50 ms) */
+        static uint64_t ge; static uint32_t gh, gt; static int gseen;
+        if (e && !q.count && q.cap && q.cap <= 64 && q.head != q.tail && q.tail < q.cap) {
+            if (gseen && ge == e && gh == q.head && gt == q.tail) {
+                uint32_t t = q.tail; int r = kernel_proc_copyin(g_pid, &t, (intptr_t)(e + 0x10), 4);
+                lg("Radio live label: wheel queue repaired (head %u -> tail %u) rc %d", q.head, q.tail, r);
+                gseen = 0; e = lv_queue(&q);
+            } else { gseen = 1; ge = e; gh = q.head; gt = q.tail; }
+        } else gseen = 0;
+    }
+    if (!e || q.count || q.head != g_lv.q_head || q.cap != g_lv.q_cap) { g_lv.q_t = now; if (e) { g_lv.q_head = q.head; g_lv.q_cap = q.cap; } }
+    uint64_t st[64]; uint32_t wheel = 0; lv_ev last;
+    if (g_lv.stage == 0) {
+        if (!g_lv_req) return;
+        if (now - g_lv_req_t > 5000 || (!open && now - g_lv_req_t > 600)) { g_lv_req = 0; return; }   /* not shown now: built fresh on the next view */
+        if (!open || now - g_lv.open_t < 150 || !idle || !e || now - g_lv.q_t < 150 || now - g_lv.last_hop < 600) {   /* v4: 0.15 s / 0.15 s / 0.6 s (tail fixed) */
+            static int64_t why_for;                   /* once per request, after 1.5 s: which rule holds the hop back */
+            if (now - g_lv_req_t > 1500 && why_for != g_lv_req_t) {
+                why_for = g_lv_req_t;
+                lg("Radio live label: waiting: wheel on Custom %d (%lld ms), buttons quiet %d, queue %d (quiet %lld ms: count %u head %u cap %u), since last hop %lld ms",
+                   open, (long long)(now - g_lv.open_t), idle, e != 0, (long long)(now - g_lv.q_t), q.count, q.head, q.cap, (long long)(now - g_lv.last_hop));
+            }
+            return;
+        }
+        if (!strcmp(g_lbl_last, g_lv.done_for)) { g_lv_req = 0; return; }
+        int idx = lv_stations(st, &wheel);
+        if (idx < 0 || lv_last_sel(&q, &last)) { g_lv_req = 0; return; }
+        if (last.id != LV_SELECT || (uint32_t)last.list != LV_LIST || last.index != (uint32_t)idx) {
+            lg("Radio live label: wheel's last event %08x idx %u list %016llx is not Custom (%d): no hop",
+               last.id, last.index, (unsigned long long)last.list, idx);
+            g_lv_req = 0; return;
+        }
+        uint32_t other = lv_cfg() == 2 ? (uint32_t)idx : (uint32_t)idx + 1 < wheel ? (uint32_t)idx + 1 : (uint32_t)idx - 1;
+        g_lv_req = 0;
+        if (!st[other]) return;
+        g_lv.list = last.list; g_lv.entry = e; g_lv.ring = q.ring; g_lv.head0 = q.head; g_lv.idx = (uint32_t)idx; g_lv.other = other; g_lv.neighbour = st[other];
+        g_lv.heal = 0; g_lv.last_hop = now; snprintf(g_lv.done_for, sizeof g_lv.done_for, "%s", g_lbl_last);
+        if (other != (uint32_t)idx) lv_mute(st[other]);   /* before the event: the neighbour never plays its own song */
+        int r = lv_put(other, q.head, q.cap);      /* v3: one event at a time again, like the PR (the one-write v2 is
+                                                      suspected in the mixed names/icons, console 2026-12-03) */
+        if (r == -1) { lg("Radio live label: queue changed before the write: no hop"); g_lv_mute_end = now; return; }
+        if (r == -2) { lv_to_verify(now, "the wheel pushed during the write: checking it"); return; }
+        g_lv.stage = other == (uint32_t)idx ? 4 : 1; g_lv.t = now;
+        if (g_lv.stage == 4) lg("Radio live label: focus event for Custom %u (no hop)", (unsigned)idx);
+        else lg("Radio live label: hop to station %u (Custom %u)", other, (unsigned)idx);
+        return;
+    }
+    if (!e || e != g_lv.entry || q.ring != g_lv.ring || q.cap != g_lv.q_cap) { lv_fail("queue moved during the hop: stopped"); return; }
+    uint32_t cap = q.cap, h1 = (g_lv.head0 + 1) % cap, h2 = (g_lv.head0 + 2) % cap;
+    uint64_t cur = lv_cur();
+    if (g_lv.stage == 4) {                        /* mode 2: our one event for Custom pending or taken */
+        int pend = q.count == 1 && q.head == g_lv.head0, taken = !q.count && q.head == h1;
+        if (taken) { lg("Radio live label: focus event served (%lld ms)", (long long)(now - g_lv.t)); g_lv.stage = 0; g_lv.fails = 0; return; }
+        if (!pend) { lv_to_verify(now, "the player moved the wheel: their choice stands"); return; }
+        if (now - g_lv.t > 2000) { if (!lv_retract(g_lv.head0)) lv_fail("focus event not served in 2 s: taken back out"); else lv_to_verify(now, "focus event not served in 2 s"); }
+        return;
+    }
+    if (g_lv.stage == 1) {                        /* ours (the neighbour) pending or taken, nothing else may have come */
+        int pend = q.count == 1 && q.head == g_lv.head0, taken = !q.count && q.head == h1;
+        if (!pend && !taken) { lv_to_verify(now, "the player moved the wheel during the hop: their choice stands"); return; }
+        if (pend) {
+            if (now - g_lv.t <= 2000) return;
+            if (!lv_retract(g_lv.head0)) lv_fail("the neighbour's event was not served in 2 s: taken back out");
+            else lv_to_verify(now, "the neighbour's event was not served in 2 s and could not be taken back");
+            return;
+        }
+        if (cur != g_lv.neighbour && now - g_lv.t < 1000) return;      /* wait for the retune (or 1 s) */
+        if (!idle && now - g_lv.t < 2000) return;                       /* a quiet moment for the second event */
+        if (lv_put(g_lv.idx, h1, cap)) { lv_to_verify(now, "the wheel moved before Custom went back: their choice stands"); return; }
+        g_lv.stage = 2; g_lv.t = now;
+        return;
+    }
+    if (g_lv.stage == 2) {                        /* ours (Custom) pending or taken */
+        int pend = (q.count == 2 && q.head == g_lv.head0) || (q.count == 1 && q.head == h1), taken = !q.count && q.head == h2;
+        if (!pend && !taken) { lv_to_verify(now, NULL); return; }       /* a wheel event after ours: checked */
+        if (pend) { if (now - g_lv.t > 2000) lv_to_verify(now, "Custom's event not served in 2 s (it stays, it selects Custom)"); return; }
+        if (cur == g_ri_st) { lg("Radio live label: label rebuilt (hop via %u, %lld ms)", g_lv.other, (long long)(now - g_lv.last_hop)); g_lv.stage = 0; g_lv.fails = 0; return; }
+        if (now - g_lv.t >= 1000) lv_to_verify(now, NULL);
+        return;
+    }
+    /* stage 3, verify: the wheel's highlight = its last event W (ring[head - 1]); the radio must be on station W */
+    if (q.count) { if (now - g_lv.t > 3000) lv_fail("verify: the queue stays busy"); return; }
+    if (now - g_lv.t < 300) return;
+    lv_stations(st, &wheel);
+    if (!wheel || lv_last_sel(&q, &last)) { lv_fail("verify: no radio selection in the queue"); return; }
+    if (last.id != LV_SELECT || last.list != g_lv.list || last.index >= wheel) { lv_fail("verify: last event is not a radio selection (no heal)"); return; }
+    if (cur == st[last.index]) { lg("Radio live label: verified, radio on the wheel's selection %u", last.index); g_lv.stage = 0; return; }
+    if (now - g_lv.t < 1000) return;              /* a retune can take a moment */
+    if (g_lv.heal) {
+        g_lv_off = 1; g_lv.stage = 0;
+        lg("Radio live label: radio %llx is not on the wheel's selection %u after a heal: off for this game", (unsigned long long)cur, last.index);
+        return;
+    }
+    if (!idle) { if (now - g_lv.t > 4000) lv_fail("verify: no quiet moment for the heal"); return; }
+    g_lv.heal = 1; g_lv.t = now;
+    if (lv_put(last.index, q.head, cap)) { lv_fail("heal: queue changed"); return; }
+    lg("Radio live label: heal: event for the wheel's selection %u (radio was %llx)", last.index, (unsigned long long)cur);
 }
 /* Own wheel icon (RADIO-INJECT.md sec. 7; game facts from the user's notes + our dump decode, our own code). Custom's row
    uses the donor station's icon key (The Vault). That row's texture is swapped for ours; anything failing = The Vault stays.
@@ -1767,8 +2393,9 @@ static void ri_label(void) {
       when it opens, so a 50 ms poll gave ours on some opens and The Vault's on others. */
 #include "ri_icon.h"
 #include "ri_iconhook.h"
+#include "iconpick2.h"                      /* IP2_CAVE_LEN / IP2_CAVE_HEX (runs/iconhold, check_iconpick2.py ALL OK) */
 #define RI_ICONHOOK 0x8F6AE70u     /* stays in the eboot cave: moved to the own block, the game closed when the wheel was scrolled (console 2026-12-02); it starts a game thread (icon_worker) */
-#define RI_IC       0xE7C6E50u                 /* {u32 req, u32 done, u64 img, u64 tm, u64 pthread_create, u64 tex} 0x28 B */
+#define RI_IC       0xE804190u                 /* {u32 req, u32 done, u64 img, u64 tm, u64 pthread_create, u64 tex} 0x28 B */
 #define RI_HAL_A    0xAF8D9F0u                 /* bss pointers to the two UI HALs; HAL +0x9E80 = texture manager */
 #define RI_HAL_B    0xAF8D9F8u
 #define RI_TM_VT    0xA3E59A8u                 /* texture manager vtable (RVA) */
@@ -1777,7 +2404,7 @@ static int g_ic;                              /* 0 not yet, 1 waiting for the im
 static int64_t g_ic_t;
 static uint64_t g_ic_tex, g_ic_orig, g_ic_slot, g_ic_img;
 static int g_ic_wait_log;
-static const uint8_t IC_NAMES_JMP[8] = { 0xe9, 0x3b, 0x05, 0x00, 0x07, 0x90, 0x90, 0x90 };
+static const uint8_t IC_NAMES_JMP[8] = { 0xe9, 0xbb, 0x9e, 0x89, 0x0c, 0x90, 0x90, 0x90 };
 static uint64_t icon_row_slot(uint64_t key) {
     uint8_t fast = 0; uint64_t arr = 0, tab = 0, page = 0, base = 0; uint16_t n = 0, idx = 0, b2[2];
     uint32_t i0 = (uint32_t)(key & 0xFFF);
@@ -1800,13 +2427,18 @@ static int tex_dims_ok(uint64_t t, int want128) {
     if (t < 0x100000000ull || (t & 7) || rc_rd(t + 0x38, wh, 4)) return 0;
     return want128 ? wh[0] == 0x80 && wh[1] == 0x80 : wh[0] >= 1 && wh[0] <= 4096 && wh[1] >= 1 && wh[1] <= 4096;
 }
+static uint32_t ic_va(void) { return g_tc_done ? g_tc_va[1] : 0; }   /* where the icon hook was placed */
 static void ic_site_back(void) {             /* text lookup site back to the names jump (only if it is ours) */
-    uint8_t site[8]; int32_t rel = (int32_t)(RI_ICONHOOK - (CAP_SITE + 5));
+    uint8_t site[8]; uint32_t ih = ic_va(); int32_t rel = (int32_t)(ih - (CAP_SITE + 5));
+    if (!ih) return;
     if (!phys_rw(g_base + CAP_SITE, site, 8, 0) && site[0] == 0xe9 && !memcmp(site + 1, &rel, 4)) phys_rw(g_base + CAP_SITE, (void *)IC_NAMES_JMP, 8, 1);
 }
 static int ic_site_hook(void) {
-    uint8_t site[8]; int32_t rel = (int32_t)(RI_ICONHOOK - (CAP_SITE + 5));
-    uint8_t hj[8] = { 0xe9, 0, 0, 0, 0, 0x90, 0x90, 0x90 }; memcpy(hj + 1, &rel, 4);
+    uint8_t site[8]; uint32_t ih = ic_va(); int32_t rel = (int32_t)(ih - (CAP_SITE + 5));
+    ri_names_site();
+    uint8_t hj[8] = { 0xe9, 0, 0, 0, 0, 0x90, 0x90, 0x90 };
+    if (!ih) return -1;
+    memcpy(hj + 1, &rel, 4);
     if (phys_rw(g_base + CAP_SITE, site, 8, 0) || memcmp(site, IC_NAMES_JMP, 8)) { lg("Radio icon: text lookup site is not the payload names jump: The Vault icon stays"); return -1; }
     return phys_rw(g_base + CAP_SITE, hj, 8, 1);
 }
@@ -1840,8 +2472,43 @@ static uint64_t ic_check_tex(uint64_t img, uint64_t tex) {
     }
     return g;
 }
+#define RI_OWN_ICON 1   /* own VI icon through the image hook (ip_tick, runs/iconfix/ICONFIX.md): the slot swap
+                           (ic_follow) crashed when the game unloaded the wheel icons while playing (console 2026-12-03).
+                           1 = iconpick v3: ip_tick() hands the wheel our picture and ic_follow() (the old slot swap)
+                           stays off; 0 = the pre-v3 path back: ri_icon() makes the picture, ic_follow() swaps it
+                           into the slot (The Vault icon stays if that fails too) */
+static const uint8_t *fic_pixels(int k) {     /* folder k's cover, else the VI icon */
+    static uint8_t px[128 * 128 * 4];
+    if (k >= 0 && k < g_fic_n && g_fic_cover[k]) {
+        char p[128]; snprintf(p, sizeof p, DIR_ "/covers/%d.rgba", k);
+        FILE *f = fopen(p, "rb");
+        size_t r = 0; if (f) { r = fread(px, 1, sizeof px, f); fclose(f); }
+        int ok = r == sizeof px;
+        {   static int dk = -1, dok = -1;          /* DIAG (temporary): once per (folder, result) */
+            if (k != dk || ok != dok) { dk = k; dok = ok; lg("Radio folders: cover %d: %s (%u B)", k, ok ? "loaded" : "missing", (unsigned)r); }
+        }
+        if (ok) return px;
+        lg("Radio folders: cover of folder %d unreadable: VI icon", k);
+    }
+    return RI_ICON_RGBA;
+}
+
 static void ri_icon(void) {
+    static int g_ic_prev = -2;  /* DIAG: track state changes for low-rate logging */
+    if (g_ic != g_ic_prev) {
+        uint64_t tex_diag = (g_fic_i < FIC_MAX && g_fic_i >= 0) ? g_fic_tex[g_fic_i] : 0;
+        lg("Radio icon: loop n=%d i=%d state=%d tex=%llx", g_fic_n, g_fic_i, g_ic, (unsigned long long)tex_diag);
+        g_ic_prev = g_ic;
+    }
     if (g_ic < 0 || !g_ri_iconkey || g_rc_cap == 1) return;   /* the name capture owns the site until it is done */
+    if (g_ic == 0 && !g_fic_i) fic_load();                 /* first call: load folders.txt -> g_fic_n, g_fic_songs, g_fic_cover */
+    if (g_ic == 0 && g_fic_i) {                            /* next folder's picture: same steps, fresh request block */
+        uint64_t ic[5] = { 1, 0, 0, 0, 0 };
+        if (phys_rw(g_base + RI_IC, ic, sizeof ic, 1) || ic_site_hook()) { lg("Radio icon: start failed (folder %d)", g_fic_i); ic_site_back(); g_ic = -1; return; }
+        g_ic = 1; g_ic_t = now_ms();
+        lg("Radio icon: asking the game for folder %d's 128x128 image", g_fic_i);
+        return;
+    }
     if (g_ic == 0) {
         uint32_t req = 0, done = 0; uint64_t img = 0, tex = 0;
         phys_rw(g_base + RI_IC, &req, 4, 0); phys_rw(g_base + RI_IC + 4, &done, 4, 0);
@@ -1855,18 +2522,20 @@ static void ri_icon(void) {
         if (img && (done == 2 || req == 3)) { g_ic = 3; g_ic_t = now_ms(); g_ic_img = img; lg("Radio icon: texture still pending from an earlier payload"); return; }
         if (img && done == 1) { g_ic = 1; g_ic_t = now_ms(); lg("Radio icon: image %llx from an earlier payload in this game", (unsigned long long)img); }
         else {
-            uint8_t cave[RI_ICONHOOK_LEN], cur[RI_ICONHOOK_LEN];
+            uint8_t cave[512], cur[512];
+            int n; uint32_t ih;
             g_ic = -1;
-            hexb(RI_ICONHOOK_HEX, cave, RI_ICONHOOK_LEN);
-            if (phys_rw(g_base + RI_ICONHOOK, cur, sizeof cur, 0)) return;
-            if (memcmp(cur, cave, sizeof cave)) {
-                for (size_t i = 0; i < sizeof cur; i++) if (cur[i]) { lg("Radio icon: hook area 0x%x not free (older icon hook? restart the game): The Vault icon stays", RI_ICONHOOK); return; }
-                if (phys_rw(g_base + RI_ICONHOOK, cave, sizeof cave, 1) || phys_rw(g_base + RI_ICONHOOK, cur, sizeof cur, 0) || memcmp(cur, cave, sizeof cave)) { lg("Radio icon: hook write failed"); return; }
+            if (!tc_ensure(g_base) || !(ih = g_tc_va[1])) { lg("Radio icon: no room for the hook in the padding: The Vault icon stays"); return; }
+            n = tc_build_blob(1, ih, cave, sizeof cave);
+            if (n <= 0 || phys_rw(g_base + ih, cur, (size_t)n, 0)) return;
+            if (memcmp(cur, cave, (size_t)n)) {
+                for (int i = 0; i < n; i++) if (cur[i] != g_tc_pad) { lg("Radio icon: hook area 0x%x not free (older icon hook? restart the game): The Vault icon stays", ih); return; }
+                if (tc_write_blob(g_base, 1, ih) || phys_rw(g_base + ih, cur, (size_t)n, 0) || memcmp(cur, cave, (size_t)n)) { lg("Radio icon: hook write failed"); return; }
             }
             uint64_t ic[5] = { 1, 0, 0, 0, 0 };            /* req 1, done 0 | img | tm | pthread_create | tex */
             if (phys_rw(g_base + RI_IC, ic, sizeof ic, 1) || ic_site_hook()) { lg("Radio icon: start failed"); ic_site_back(); return; }
             g_ic = 1; g_ic_t = now_ms();
-            lg("Radio icon: asking the game for a 128x128 image (site 0x%x -> 0x%x)", CAP_SITE, RI_ICONHOOK);
+            lg("Radio icon: asking the game for a 128x128 image (site 0x%x -> 0x%x)", CAP_SITE, ih);
             return;
         }
     }
@@ -1890,8 +2559,10 @@ static void ri_icon(void) {
         if (rc_rd(img + 0x10, &link, 8) || link) { lg("Radio icon: image %llx already has a texture %llx: not used", (unsigned long long)img, (unsigned long long)link); return; }
         int bgra = !access(RADIO_DIR "/icon-bgra.txt", F_OK);
         static uint8_t row[512];
+        const uint8_t *src = fic_pixels(g_fic_i < g_fic_n ? g_fic_i : 0);   /* each picture starts with ITS folder's cover */
+        g_ip_px = g_fic_i < g_fic_n ? g_fic_i : 0;
         for (int r = 0; r < 128; r++) {               /* pixels BEFORE the texture is made: the render thread copies them */
-            memcpy(row, RI_ICON_RGBA + r * 512, 512);
+            memcpy(row, src + r * 512, 512);
             if (bgra) for (int x = 0; x < 512; x += 4) { uint8_t t = row[x]; row[x] = row[x + 2]; row[x + 2] = t; }
             if (kernel_proc_copyin(g_pid, row, (intptr_t)(d.data + (uint64_t)r * d.pitch), 512)) { lg("Radio icon: pixel write failed at row %d", r); return; }
         }
@@ -1919,10 +2590,20 @@ static void ri_icon(void) {
         }
         g_ic = -1;
         phys_rw(g_base + RI_IC + 0x20, &tex, 8, 0);
-        if (!(g_ic_tex = ic_check_tex(g_ic_img, tex))) return;
+        uint64_t g = ic_check_tex(g_ic_img, tex);
+        if (!g) { if (g_fic_i) { g_fic_n = g_fic_i; g_ic = 2; g_ic_tex = g_fic_tex[0]; g_ic_img = g_fic_img[0]; lg("Radio folders: only %d folder picture(s)", g_fic_n); } return; }
+        lg("Radio icon: texture %llx made in %lld ms, grcTexture %llx 128x128 (folder %d)", (unsigned long long)tex, (long long)(now_ms() - g_ic_t),
+           (unsigned long long)g, g_fic_i);
+        if (g_fic_i < FIC_MAX) { g_fic_img[g_fic_i] = g_ic_img; g_fic_tex[g_fic_i] = g; g_fic_ui[g_fic_i] = tex; }
+        ++g_fic_i;
+        if (g_fic_i < g_fic_n && g_fic_i < FIC_MAX) {        /* more playlists: build the next picture on a later tick */
+            g_ic = 0; g_ic_img = 0; g_ic_tex = 0; g_ic_wait_log = 0;
+            lg("Radio icon: loop n=%d i=%d: building the next folder picture", g_fic_n, g_fic_i);
+            return;
+        }
+        g_ic_img = g_fic_img[0]; g_ic_tex = g_fic_tex[0];
         g_ic = 2; g_ic_wait_log = 0;
-        lg("Radio icon: texture %llx made in %lld ms, grcTexture %llx 128x128", (unsigned long long)tex, (long long)(now_ms() - g_ic_t),
-           (unsigned long long)g_ic_tex);
+        lg("Radio icon: loop n=%d i=%d: all folder pictures built", g_fic_n, g_fic_i);
     }
 }
 /* every 50 ms (game_loop): see 5. above. Pause = byte RVA_TIMEFLAGS + 1 != 0 (lowbit, PR #122). */
@@ -1937,6 +2618,7 @@ static void ic_restore(const char *why) {
 }
 static void ic_follow(void) {
     static int n;
+    if (RI_OWN_ICON) return;               /* iconpick v3 owns the icon: never swap ours into the game's streaming slot */
     if (!g_game || g_rc_state != 2 || g_ic != 2 || !g_ri_iconkey) return;
     uint8_t tf[2] = {0};
     if (rc_rd(g_base + RVA_TIMEFLAGS, tf, 2)) return;
@@ -1954,6 +2636,168 @@ static void ic_follow(void) {
     if (n < 20) { n++; lg("Radio icon: playing, slot %llx: %llx -> ours %llx rc %d", (unsigned long long)slot, (unsigned long long)cur, (unsigned long long)g_ic_tex, r); }
     if (r) { g_ic_slot = 0; g_ic_orig = 0; }
 }
+/* Own VI icon v3 (runs/iconfix/ICONFIX.md, console 2026-12-03 crash): the old slot swap (ic_follow, kept here and
+   switched off by RI_OWN_ICON) put OUR texture into the game's streaming icon slot; when the game unloads icons (area
+   streaming, any time) its free 0x2EDA50 -> 0x8480C50 frees the slot texture through the streaming pool and ours is
+   not from it -> int 0x41 at 0x8480CA5. v3 never writes the slot: a hook in 0x2402ED0 (UI image from icon key; site
+   0x2402FB0 reads slot +0) hands OUR texture to the image wrap only when the key is Custom's (donor key), every other
+   key and every free stays the game's own. Our texture gets one extra ref (+0x46) before the hook ever sees it, so no
+   game release can free it. */
+/* Own VI icon v3 / iconpick v2 (runs/iconhold/ICONHOLD.md): the hook at 0x2402FB0 hands the wheel OUR picture for
+   Custom's icon key, and the cave itself checks before every hand-out that our image still links our UI texture and
+   our grcTexture is still pinned (refcount >= 2); otherwise the game's own texture is used. icon.c holds the image
+   (+1 at [img+8]); each grcTexture gets +1 at [grc+0x46] before it is published. Nothing of ours is ever put into
+   game-owned memory; folders = one fixed entry per folder, switching = one 8-byte store. */
+/* iconpick2.h (IP2_CAVE_LEN / IP2_CAVE_HEX) is included with the other radio includes above. */
+#define IP_CAVE    0xE802D00u
+#define IP_KEY     (IP_CAVE + 0x80)         /* u64 Custom's icon key (donor) */
+#define IP_CUR     (IP_CAVE + 0x88)         /* u64 address of the entry handed out, 0 = off (game's own texture) */
+#define IP_SEEN    (IP_CAVE + 0x90)         /* u32 seen | used | calls | refused (game writes) */
+#define IP_LAST    (IP_CAVE + 0xA0)         /* u64 last key (game writes) */
+#define IP_PINNED  (IP_CAVE + 0xA8)         /* u64 folder 0 grc after its pin (payload only) */
+#define IP_ENT(k)  (IP_CAVE + 0xC0 + (k) * 0x18)   /* {u64 grc, u64 img, u64 uitex}: written once, then read-only */
+#define IP_SIZE    0x240
+#define IP_SITE    0x2402FB0u
+static const uint8_t IP_SITE_ORIG[8] = { 0x48, 0x8b, 0x31, 0x48, 0x85, 0xf6, 0x74, 0x28 };
+static const uint8_t IP_SITE_NEW[8]  = { 0xe9, 0x4b, 0xfd, 0x3f, 0x0c, 0x90, 0x90, 0x90 };   /* jmp 0xE802D00; nop x3 */
+static int g_ip, g_ip_rebuilds;             /* g_ip: 0 not yet, 1 hooked (cur 0), 2 ours in use, -1 off */
+
+static int ip_install(void) {               /* as the iconfix version, with the v2 cave, 0x240 B checked free */
+    uint8_t site[8], cave[IP2_CAVE_LEN], cur[IP_SIZE];
+    hexb(IP2_CAVE_HEX, cave, IP2_CAVE_LEN);
+    if (!g_own || phys_rw(g_base + IP_SITE, site, 8, 0) || phys_rw(g_base + IP_CAVE, cur, sizeof cur, 0)) return -1;
+    if (!memcmp(site, IP_SITE_NEW, 8) && !memcmp(cur, cave, IP2_CAVE_LEN)) return 0;         /* earlier payload */
+    if (memcmp(site, IP_SITE_ORIG, 8)) { lg("Radio icon: image site 0x%x is not original: The Vault icon stays", IP_SITE); return -2; }
+    for (size_t i = 0; i < sizeof cur; i++) if (cur[i]) { lg("Radio icon: cave 0x%x not free (v1 cave from an older payload? restart the game): The Vault icon stays", IP_CAVE); return -2; }
+    uint8_t wh = 0;
+    if (rc_rd(g_base + RVA_TIMEFLAGS, &wh, 1) || (wh & 4)) return -1;
+    uint64_t key = g_ri_iconkey;
+    if (phys_rw(g_base + IP_KEY, &key, 8, 1) || phys_rw(g_base + IP_CAVE, cave, IP2_CAVE_LEN, 1) ||
+        phys_rw(g_base + IP_CAVE, cur, IP2_CAVE_LEN, 0) || memcmp(cur, cave, IP2_CAVE_LEN)) { lg("Radio icon: cave write failed"); return -2; }
+    if (phys_rw(g_base + IP_SITE, (void *)IP_SITE_NEW, 8, 1) || phys_rw(g_base + IP_SITE, site, 8, 0) || memcmp(site, IP_SITE_NEW, 8)) {
+        phys_rw(g_base + IP_SITE, (void *)IP_SITE_ORIG, 8, 1); lg("Radio icon: site write failed"); return -2;
+    }
+    lg("Radio icon: image hook v2 in (site 0x%x -> 0x%x, key %llx, validator in the cave)", IP_SITE, IP_CAVE, (unsigned long long)g_ri_iconkey);
+    return 0;
+}
+static int ip_alive_k(int k) {
+    uint16_t rc = 0; uint64_t g = g_fic_tex[k];
+    if (!g || ic_check_tex(g_fic_img[k], g_fic_ui[k]) != g) return 0;   /* ic_check_tex logs a failure */
+    return !rc_rd(g + 0x46, &rc, 2) && rc >= 1;
+}
+static void ip_fill_single(void) {          /* texture from an earlier payload in this game: one folder picture */
+    if (g_fic_tex[0] || !g_ic_tex) return;
+    uint64_t tex = 0; phys_rw(g_base + RI_IC + 0x20, &tex, 8, 0);
+    g_fic_img[0] = g_ic_img; g_fic_tex[0] = g_ic_tex; g_fic_ui[0] = tex;
+    if (g_fic_i < 1) g_fic_i = 1;
+}
+static int ip_npics(void) { return g_fic_i < 1 ? 1 : g_fic_i > FIC_MAX ? FIC_MAX : g_fic_i; }   /* pictures made so far; 1 when there is only one (or none yet) */
+static void ip_publish(void) {              /* ONE 8-byte store: the cave sees the old entry or the new one, never a mix */
+    int k = g_fold < ip_npics() && g_fic_tex[g_fold] ? g_fold : 0;
+    uint64_t e = g_base + IP_ENT(k);
+    phys_rw(g_base + IP_CUR, &e, 8, 1);
+    {   static uint64_t de; static int dg = -1;            /* DIAG (temporary): once per (folder, entry) */
+        if (e != de || g_fold != dg) { de = e; dg = g_fold;
+            lg("Radio icon: publish k=%d cur=%llx entry=%llx", g_fold, (unsigned long long)e, (unsigned long long)g_fic_tex[k]); }
+    }
+}
+/* folder switch: copy the folder's 128x128 RGBA into OUR shown picture's pixel memory. Console 2026-12-04 (peeka /
+   pokea): grcTexture +0x18 = pixel memory, linear RGBA, pitch 512, 64 KB, identical to the uploaded rows; a write shows
+   at once even with the wheel open. Only our own pinned picture is written (validated first: alive, 128x128). */
+/* Not used: writing pixels into the shown texture while the GPU samples it faults (0xa0d0c012, console 12-11 1219am); per-playlist textures are published instead. */
+__attribute__((unused)) static void ip_folder_changed(void) {
+    if (g_ip != 2 || !g_fic_tex[0] || !ip_alive_k(0)) return;
+    uint64_t g = g_fic_tex[0], mem = 0;
+    /* console 2026-12-04: the pixel memory is not always 4 KB aligned (1061e2ac00), so instead of guessing from the
+       address, check its CONTENT: first and last row must be exactly the pixels we put in (folder g_ip_px) */
+    if (!tex_dims_ok(g, 1) || rc_rd(g + 0x18, &mem, 8) || mem < 0x100000000ull || (mem & 0xFF)) {
+        lg("Radio folders: picture memory not found (%llx): icon stays", (unsigned long long)mem); return;
+    }
+    int bgra = !access(RADIO_DIR "/icon-bgra.txt", F_OK);
+    static uint8_t buf[128 * 512], want[512], got[512];
+    /* g_ip_px first; then every other folder (console 2026-12-04: after a payload swap mid-game the shown picture still
+       holds the folder the EARLIER payload wrote, while this one starts at folder 0) */
+    int hit = -1;
+    for (int i = -1; i < g_fic_n && hit < 0; i++) {
+        int k = i < 0 ? g_ip_px : i;
+        if (i >= 0 && k == g_ip_px) continue;
+        const uint8_t *old = fic_pixels(k); int ok = 1;
+        for (int rr = 0; rr < 128 && ok; rr += 127) {
+            memcpy(want, old + rr * 512, 512);
+            if (bgra) for (int x = 0; x < 512; x += 4) { uint8_t t = want[x]; want[x] = want[x + 2]; want[x + 2] = t; }
+            if (rc_rd(mem + (uint64_t)rr * 512, got, 512) || memcmp(want, got, 512)) ok = 0;
+        }
+        if (ok) hit = k;
+    }
+    if (hit < 0) { lg("Radio folders: memory %llx is not one of our pictures: icon stays", (unsigned long long)mem); return; }
+    if (hit != g_ip_px) { lg("Radio folders: shown picture is folder %d (an earlier payload's), not %d", hit, g_ip_px); g_ip_px = hit; }
+    const uint8_t *px = fic_pixels(g_fold);
+    memcpy(buf, px, sizeof buf);
+    if (bgra) for (size_t i = 0; i < sizeof buf; i += 4) { uint8_t t = buf[i]; buf[i] = buf[i + 2]; buf[i + 2] = t; }
+    int r = kernel_proc_copyin(g_pid, buf, (intptr_t)mem, sizeof buf);
+    if (!r) g_ip_px = g_fold;
+    lg("Radio folders: folder %d picture written into the shown icon (%llx) rc %d", g_fold, (unsigned long long)mem, r);
+}
+
+/* back to "make our pictures again" (after the game's UI dropped them: only seen at the game's core shutdown so far) */
+static void ip_rebuild(void) {
+    uint64_t zero = 0; phys_rw(g_base + IP_CUR, &zero, 8, 1);   /* cave refuses from now on: The Vault icon */
+    if (++g_ip_rebuilds > 2) { g_ip = -1; lg("Radio icon: pictures lost again: The Vault icon for this game"); return; }
+    g_ic = 0; g_fic_i = 0; g_ic_tex = 0; g_ic_img = 0; g_ip_pinned = 0;          /* old objects: left as they are (leak) */
+    memset(g_fic_tex, 0, sizeof g_fic_tex); memset(g_fic_img, 0, sizeof g_fic_img); memset(g_fic_ui, 0, sizeof g_fic_ui);
+    uint64_t z8 = 0; phys_rw(g_base + IP_PINNED, &z8, 8, 1);
+    uint64_t zic[5] = {0}; phys_rw(g_base + RI_IC, zic, sizeof zic, 1);   /* else ri_icon would take the OLD image (done 3) */
+    g_ip = 1; lg("Radio icon: our pictures were dropped by the game's UI: making them again (%d)", g_ip_rebuilds);
+}
+static void ip_tick(void) {                 /* every 250 ms (ri_tick) */
+    static int64_t t_log;
+    if (g_ip < 0 || !g_ri_iconkey) return;
+    if (g_ip == 0) { int r = ip_install(); if (r == -2) g_ip = -1; else if (!r) g_ip = 1; return; }
+    if (g_ip == 1) {
+        if (g_ic != 2 || !g_ic_tex) return;
+        ip_fill_single();
+        int n = g_ip_pinned;                /* pin +1 at u16 [grc+0x46] BEFORE any game code can see the grc (unchanged) */
+        for (; n < ip_npics(); n++, g_ip_pinned = n) {
+            uint64_t g = g_fic_tex[n]; uint16_t rc = 0;
+            if (!g) continue;
+            if (n == 0) { uint64_t p0 = 0; phys_rw(g_base + IP_PINNED, &p0, 8, 0); if (p0 == g) continue; }
+            if (rc_rd(g + 0x46, &rc, 2)) return;
+            uint16_t rc1 = (uint16_t)(rc + 1);
+            if (rc_wr(g + 0x46, &rc1, 2)) { lg("Radio icon: pin failed: The Vault icon stays"); g_ip = -1; return; }
+            if (n == 0) phys_rw(g_base + IP_PINNED, &g, 8, 1);
+            lg("Radio icon: folder %d texture %llx refcount %u -> %u (pinned)", n, (unsigned long long)g, rc, rc1);
+        }
+        for (int k = 0; k < ip_npics(); k++) {                       /* entries: written once, before ip_cur points at them */
+            if (!g_fic_tex[k]) continue;
+            if (!ip_alive_k(k)) { g_ip = -1; return; }
+            uint64_t e[3] = { g_fic_tex[k], g_fic_img[k], g_fic_ui[k] };
+            if (phys_rw(g_base + IP_ENT(k), e, sizeof e, 1)) return;
+        }
+        ip_publish(); g_ip = 2;
+        lg("Radio icon: %d picture(s) ready, folder %d's given to the image hook (validator in the cave)", ip_npics(), g_fold);
+        {   static int dn = -1, df = -1;                       /* DIAG (temporary): once per (n, folder) */
+            if (ip_npics() != dn || g_fold != df) { dn = ip_npics(); df = g_fold;
+                uint64_t e0[3] = {0}, e1[3] = {0};
+                phys_rw(g_base + IP_ENT(0), e0, sizeof e0, 0);
+                if (ip_npics() >= 2) phys_rw(g_base + IP_ENT(1), e1, sizeof e1, 0);
+                lg("Radio icon: entries n=%d tex=%llx/%llx img=%llx/%llx ui=%llx/%llx covers=%d/%d", ip_npics(),
+                   (unsigned long long)e0[0], (unsigned long long)e1[0], (unsigned long long)e0[1], (unsigned long long)e1[1],
+                   (unsigned long long)e0[2], (unsigned long long)e1[2], g_fic_cover[0], g_fic_cover[1]); }
+        }
+        return;
+    }
+    uint64_t e = 0;                         /* g_ip == 2: the cave already refuses a dropped picture; we only rebuild */
+    if (phys_rw(g_base + IP_CUR, &e, 8, 0) || !e) return;
+    int k = (int)((e - g_base - IP_ENT(0)) / 0x18);
+    if (k < 0 || k >= FIC_MAX || !ip_alive_k(k)) { ip_rebuild(); return; }
+    if (now_ms() - t_log > 30000) {
+        uint32_t c[4] = {0}; uint64_t last = 0; uint16_t rc = 0;
+        t_log = now_ms(); phys_rw(g_base + IP_SEEN, c, 16, 0); phys_rw(g_base + IP_LAST, &last, 8, 0); rc_rd(g_fic_tex[k] + 0x46, &rc, 2);
+        lg("Radio icon: images for Custom %u (ours %u, refused %u), all icon images %u, last key %llx, our refcount %u",
+           c[0], c[1], c[3], c[2], (unsigned long long)last, rc);
+    }
+}
+
 /* every 250 ms while the Custom radio is set up; 1 = inject test active (D3 is not used then) */
 static int ri_tick(void) {
     if (!g_ri) ri_install();
@@ -1963,6 +2807,7 @@ static int ri_tick(void) {
     ri_song();
     ri_label();
     ri_icon();
+    if (g_rc_cap == 2) ip_tick();          /* iconpick v3: only while the name capture is done (radio active) */
     uint16_t id = 0xFFFF;
     if (g_ri_st && !rc_rd(g_ri_st + 8, &id, 2) && id != g_ri_target) {   /* the station's sound id (it can change) */
         g_ri_target = id; phys_rw(g_base + RI_ST + 0x18, &g_ri_target, 4, 1);
@@ -1985,7 +2830,7 @@ static int ri_tick(void) {
             rc_rd(g_base + 0xDCEC6C0u, &ro, 8);
             if (ro) rc_rd(ro + 0x1008, &radio_on, 1);
             char song[65] = {0};
-            phys_rw(g_base + 0xE7C6CC0u, song, 64, 0);
+            phys_rw(g_base + RI_STG, song, 64, 0);
             /* wheel_on_custom breakdown */
             uint32_t ms = 0; uint8_t tf[2] = {0}; int64_t now = now_ms();
             static uint32_t ms0; static int64_t t0; static float rate = 1;
@@ -2057,6 +2902,7 @@ static void own_tick(void) {
         if (!g_on[i] || !in_own(g)) continue;
         int st = g_own ? group_state(g_base, g) : S_FAIL;
         if (st == S_DONE) { lg("%s: already in place (own memory block)", g->name); continue; }
+        if (st != S_ORIG) log_mixed(g_base, g);
         if (st != S_ORIG || apply_group(g_base, g)) { lg("%s: SKIPPED (own memory block %s, state %d)", g->name, g_own ? "there" : "not made", st); bad++; continue; }
         lg("%s: applied (own memory block)", g->name); ok++;
     }
@@ -2073,7 +2919,8 @@ static void game_loop(pid_t pid, uint64_t base, const struct pgroup *fovg) {
     int64_t cave_at = 0;
     g_pid = pid; g_base = base; g_game = 1; g_cave = 0; g_mem_t = g_mem_p = 0; g_own_last = 0xffffffffu; memset(g_tog_last, 0xff, sizeof g_tog_last); g_uw_last = -1; g_mb_on = -1; g_mb_saved = 0; g_hz_state = 0; g_hz_nre = 0; g_pad_state = 0; g_hz_arms = 0; g_rows_reset = 0; g_wx_last = 0; g_td_last = 0; g_sn_last = 0; g_fc_init = 0; g_gy_init = 0;
     g_gyr_last = -1; g_fpfov_last = -1; g_rv_last = -1;   /* new game: the rows start empty, put the saved values back */
-    g_rc_state = 0; g_rc_stable = 0; g_rc_obj = 0; g_rc_play = 0; g_rc_cap = 0; g_ri = 0; g_ri_target = 0xFFFF; g_ri_st = 0; g_ri_blank = 0; g_lbl_obj = 0; g_lbl_orig = 0; g_lbl_last[0] = 0; g_lbl_pre = 0; g_lbl_on = 0; g_ic = 0; g_ic_tex = 0; g_ic_orig = 0; g_ic_slot = 0; g_ic_img = 0; g_ri_iconkey = 0;
+    g_rc_state = 0; g_rc_stable = 0; g_rc_obj = 0; g_rc_play = 0; g_rc_cap = 0; g_ri = 0; g_ri_target = 0xFFFF; g_ri_st = 0; g_ri_blank = 0; g_rw_cb = 0; g_rw_entry = -1; g_rw_det = 0; g_lbl_obj = 0; g_lbl_orig = 0; g_lbl_last[0] = 0; g_lbl_pre = 0; g_lbl_on = 0; g_ic = 0; g_ic_tex = 0; g_ic_orig = 0; g_ic_slot = 0; g_ic_img = 0; g_ri_iconkey = 0; g_ip = 0; g_fic_i = 0; g_ip_pinned = 0; memset(g_fic_tex, 0, sizeof g_fic_tex); memset(g_fic_img, 0, sizeof g_fic_img); memset(g_fic_ui, 0, sizeof g_fic_ui); g_lbl_good = 0; g_lbl_lost = 0; g_lbl_rearms = 0; g_lbl_bad = 0; g_lbl_blips = 0; g_lbl_calls = 0; g_lbl_rearm_t = 0; g_lbl_live_t = 0; g_lbl_ran_t = 0; g_lbl_seen_t = 0;
+    lv_reset(); memset(g_rbm, 0, sizeof g_rbm); g_rbm_dirty = 1; g_lv_mute = 0xFFFF; g_lv_blankhop = 0;
     for (;;) {
         int64_t t0 = now_ms();
         if (find_gta() != g_pid) break;
@@ -2092,6 +2939,8 @@ static void game_loop(pid_t pid, uint64_t base, const struct pgroup *fovg) {
             if (proc_cr3(g_pid) != g_cr3) { alive = 0; break; }   /* game gone: never walk its freed page tables */
             rc_pad();
             ic_follow();
+            if (g_game && g_rc_state == 2 && g_ri == 1) ri_label();   /* new song text within 50 ms (was 250 ms) */
+            lv_tick();
             if (now_ms() >= fast_at) { fast_at = now_ms() + 250; rc_fast(); }
         }
         if (!alive) break;
@@ -2189,8 +3038,7 @@ static uint64_t patch_game(pid_t pid, int n) {
         lg("patch_game: resumed game");
     }
 
-    if (skipped) notify("%d patches applied, %d skipped (see /data/vi-radio/radio.log)", ok + already, skipped);
-    else notify("%d patches applied", ok + already);
+    /* boot summary: log only (no on-screen notification) */
     lg("done: %d applied, %d already, %d skipped, %d later", ok, already, skipped, later);
     return base;
 }

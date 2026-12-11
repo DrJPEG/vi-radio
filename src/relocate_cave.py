@@ -93,17 +93,23 @@ def main():
     for s in segs:
         if not s["code"]:
             continue
-        pos = 0
+        pos, sfix, sstarts = 0, [], []
         for ins in md.disasm(bytes(s["bytes"]), s["start"]):
-            starts.add(ins.address)
+            sstarts.append(ins.address)
             pos = ins.address + ins.size - s["start"]
             for op in ins.operands:
                 if op.type == CS_OP_MEM and op.mem.base == X86_REG_RIP:
-                    fixes.append((s, ins, ins.address + ins.size + op.mem.disp, ins.disp_offset, ins.disp_size))
+                    # RIP-relative is always disp32 in x86-64; capstone reports disp_size=2 for
+                    # `mov word ptr [rip+d], imm16`, so force 4.
+                    sfix.append((s, ins, ins.address + ins.size + op.mem.disp, ins.disp_offset, 4))
                 elif op.type == CS_OP_IMM and (ins.mnemonic in BRANCH or ins.mnemonic.startswith("j")):
-                    fixes.append((s, ins, op.imm, ins.imm_offset, ins.imm_size))
+                    sfix.append((s, ins, op.imm, ins.imm_offset, ins.imm_size))
         if pos != len(s["bytes"]):
-            die(f"code {s['start']:#x}: linear disassembly stops at +{pos:#x} of {len(s['bytes']):#x}")
+            # not code (a .data line of the group): treat as data, no fixups
+            s["code"] = False
+            continue
+        starts.update(sstarts)
+        fixes += sfix
 
     seg_moved = {id(s): moved(s["start"]) for s in segs}
     out = {id(s): bytearray(s["bytes"]) for s in segs}
@@ -124,13 +130,13 @@ def main():
         n_fix += 1
 
     for s in segs:
-        if s["code"]:
+        if s["code"] or not moved(s["start"]):
             continue
         b = bytes(s["bytes"])
         for i in range(0, len(b) - 7, 4):
             v = int.from_bytes(b[i:i + 8], "little")
-            if 0x400000 <= v < 0x10400000 and v & 0xFFFFFFFF00000000 == 0 and v > 0x1000000:
-                die(f"data {s['start'] + i:#x}: {v:#x} looks like an eboot address, fix it by hand")
+            if moved(v):   # only a pointer INTO a moved range needs a hand fix (none expected)
+                die(f"data {s['start'] + i:#x}: {v:#x} points into a moved range, fix it by hand")
 
     shown = [a if "@" not in a else a.split("=")[0] + "=..." for a in sys.argv[1:]]
     print(f"/* relocate_cave.py {' '.join(shown)}: {n_fix} displacement(s) re-aimed */")

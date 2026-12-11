@@ -12,10 +12,10 @@ BITS 64
 %define OWN    0xE800000            ; vipatch.c OWN_RVA
 %define SZ     0x40000              ; vipatch.c OWN_SZ
 %define MFLAGS 0x5012               ; MAP_ANON 0x1000 | MAP_EXCL 0x4000 | MAP_FIXED 0x10 | MAP_PRIVATE 2
-%define S_FN   0xE7C6F60            ; u64 libkernel mmap (payload); clear of ps5-fg's mv_pub at 0xe7c5500
-%define S_REQ  0xE7C6F68            ; u32 1 = asked, 3 = running, 2 = done
-%define S_PROT 0xE7C6F6C            ; u32 prot (payload: 7, then 3 + kernel_mprotect if refused)
-%define S_RES  0xE7C6F70            ; u64 mmap result
+%define S_FN   0xE7C54E8            ; u64 libkernel mmap (payload); game bss below ps5-fg-auto's mv_pub (0xE7C5500);
+%define S_REQ  0xE7C54F0            ; u32 1 = asked, 3 = running, 2 = done; must be mapped BEFORE the own block exists
+%define S_PROT 0xE7C54F4            ; u32 prot (payload: 7, then 3 + kernel_mprotect if refused)
+%define S_RES  0xE7C54F8            ; u64 mmap result
 org CAVE
 %define RVA(x) ($$ + (x) - CAVE)      ; rip-relative to an RVA (as freecam.asm)
 

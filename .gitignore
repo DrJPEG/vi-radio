@@ -5,3 +5,11 @@ dist/
 *.bin
 .DS_Store
 Thumbs.db
+
+# local scratch / backups (not part of the project)
+_snapshot-*/
+*.ours
+*.bak
+.opencode/
+src/radio/third_party/third_party/
+*.tmp

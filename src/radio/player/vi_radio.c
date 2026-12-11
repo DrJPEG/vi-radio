@@ -1,11 +1,11 @@
-// VI-Radio player (vi-radio-pl.elf): plays your music (mp3 / flac / wav / ogg) through the VI-Radio speaker
+// VI-Patch radio player (vi-radio.elf): plays your music (mp3 / flac / wav / ogg) through the VI-Patch speaker
 // service in SceShellUI (UDP 127.0.0.1:9110, see svc/vi_radio_svc.c). Starts the service itself if needed.
 //   music:    /data/vi-radio/  and  /mnt/usb0..7/radio/
 //   settings: /data/vi-radio/radio.txt   (mode=car|always, shuffle=1, volume=70)
-//   control:  UDP 127.0.0.1:47995 (for the VI-Radio Settings rows) or /data/vi-radio/cmd.txt (fallback):
+//   control:  UDP 127.0.0.1:9112 (for the VI-PATCH Settings rows) or /data/vi-radio/cmd.txt (fallback):
 //             next | prev | pause | resume | stop | vol N | mode car|always | status (UDP only: reply line)
 //   mode=car: plays only while the player is in a vehicle (read from GTA VI's memory), mode=always: everywhere.
-//   log:      /data/vi-radio/radio.log   (also the service's lines from UDP 47996)
+//   log:      /data/vi-radio/radio.log   (also the service's lines from UDP 9119)
 #include <dirent.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <math.h>
 #include <unistd.h>
@@ -23,11 +24,13 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "decoders.h"
+#include "resample.h"                           /* band-limited resampler (lowbit, PR #173) */
 #include "../svc/vr_inject.h"
 #include "onion/proc_dmap.h"
 
 #define DIR_      "/data/vi-radio"
-#define LOCK_PORT 47994   /* standalone: 9118 = stock VI-Patch player */
+#define MUSIC_DIR  DIR_ "/music"
+#define LOCK_PORT 47994
 #define MAXT      4096
 #define CHUNK     2048                         // decoded frames per read
 #define PKT       512                          // stereo frames per UDP packet
@@ -109,11 +112,12 @@ static void drain_service_log(void) {
 static int g_shuffle = 1, g_volume = 70, g_mode_car = 1;
 static double g_target = -12;                 /* loudness=: LUFS every song is levelled to (0 = off) */
 static int g_user_pause;                      /* defined below (= 1: starts Off); declared here for autostart= */
+static int g_use_tags = 1;                     /* radio.txt tags=0: song names from file names only (issue #146) */
 static void load_settings(void) {
     FILE *f = fopen(DIR_ "/radio.txt", "r");
     if (!f) {
         if ((f = fopen(DIR_ "/radio.txt", "w"))) {
-            fprintf(f, "# VI-Radio. Put music (mp3 / flac / wav / ogg) in /data/vi-radio/ or USB:/radio/\n# mode=car: only in vehicles (pauses on foot), mode=always: everywhere\nmode=car\nshuffle=1\nvolume=70\n# autostart=1: play right away; 0: wait for Radio -> On in the VI-Radio tab\nautostart=0\n");
+            fprintf(f, "# VI-Patch radio. Put music (mp3 / flac / wav / ogg) in /data/vi-radio/ or USB:/radio/\n# mode=car: only in vehicles (pauses on foot), mode=always: everywhere\nmode=car\nshuffle=1\nvolume=70\n# autostart=1: play right away; 0: wait for Radio -> On in the VI-PATCH tab\nautostart=0\n");
             fclose(f);
         }
         return;
@@ -125,39 +129,313 @@ static void load_settings(void) {
         else if (!strncmp(l, "mode=", 5)) g_mode_car = strncmp(l + 5, "always", 6) != 0;
         else if (!strncmp(l, "autostart=", 10)) g_user_pause = atoi(l + 10) == 0;
         else if (!strncmp(l, "loudness=", 9)) g_target = atof(l + 9);
+        else if (!strncmp(l, "tags=", 5)) g_use_tags = atoi(l + 5) != 0;
     }
     fclose(f);
 }
 static char *g_tracks[MAXT];
 static int g_nt;
-static void scan(const char *dir) {
+/* Stations per folder (issue #149): songs right in radio/ = folder 0 "Custom"; every subfolder of radio/ (PS5 and USB, same
+   name = same station) with songs = one more folder. Each folder is its own playlist; the payload maps folder k to wheel
+   station k and sends "folder k" when the player tunes it. folders.txt tells the payload the list. */
+#define MAXF 32
+static struct { char name[64]; int n, *ord, pos; double start; char dirs[4][256]; int nd; char shown[48]; int cover; } g_f[MAXF];
+static int g_nf, g_fcur;
+static int g_tf[MAXT];                          /* folder of each track */
+static int folder_of(const char *name) {
+    for (int k = 0; k < g_nf; k++) if (!strcmp(g_f[k].name, name)) return k;
+    if (g_nf >= MAXF) return -1;
+    snprintf(g_f[g_nf].name, sizeof g_f[g_nf].name, "%s", name);
+    return g_nf++;
+}
+static void scan_files(const char *dir, const char *fname) {
     DIR *d = opendir(dir);
     if (!d) return;
     struct dirent *e;
+    int f = -1;
     while ((e = readdir(d)) && g_nt < MAXT) {
         if (e->d_name[0] == '.' || !vr_is_audio(e->d_name)) continue;
+        if (f < 0) {
+            if ((f = folder_of(fname)) < 0) { L("more than %d folders: %s left out", MAXF, dir); break; }
+            if (g_f[f].nd < 4) snprintf(g_f[f].dirs[g_f[f].nd++], sizeof g_f[f].dirs[0], "%s", dir);   /* for station.txt / cover */
+        }
         int dup = 0;                           /* the same song on the PS5 and on USB: keep one (data folder is scanned first) */
-        for (int k = 0; k < g_nt && !dup; k++) { const char *b = strrchr(g_tracks[k], '/'); dup = b && !strcmp(b + 1, e->d_name); }
+        for (int k = 0; k < g_nt && !dup; k++) { const char *b = strrchr(g_tracks[k], '/'); dup = g_tf[k] == f && b && !strcmp(b + 1, e->d_name); }
         if (dup) { L("skip duplicate %s/%s", dir, e->d_name); continue; }
         char p[512];
         snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        g_tf[g_nt] = f;
         g_tracks[g_nt++] = strdup(p);
     }
     closedir(d);
 }
+/* station.txt (first non-empty line, not starting with #) = the name on the wheel; cover.png / cover.jpg / cover.jpeg =
+   the wheel icon: decoded (stb_image, public domain, PNG + JPEG only), centre-cropped to a square, scaled to 128x128 RGBA
+   and written to /data/vi-radio/covers/<k>.rgba for the payload (issue #131, bystritskiy's idea). */
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_NO_STDIO
+#define STBI_NO_HDR
+#define STBI_NO_LINEAR
+#define STBI_NO_SIMD
+#define STBI_NO_THREAD_LOCALS             /* no TLS: avoids pthread_key_* imports */
+#define STBI_ASSERT(x) ((void)0)          /* no abort() import */
+#define STB_IMAGE_IMPLEMENTATION
+#include "../third_party/stb_image.h"
+static unsigned char *read_all(const char *p, int *n) {
+    FILE *f = fopen(p, "rb"); if (!f) return NULL;
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    unsigned char *b = sz > 0 && sz < (16 << 20) ? malloc((size_t)sz) : NULL;
+    if (b && fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); b = NULL; }
+    fclose(f); *n = (int)sz; return b;
+}
+static int cover_write(const char *src, int k) {
+    int n = 0, w = 0, h = 0, c = 0;
+    unsigned char *file = read_all(src, &n);
+    if (!file) return 0;
+    unsigned char *img = stbi_load_from_memory(file, n, &w, &h, &c, 4);
+    free(file);
+    if (!img || w < 1 || h < 1) { L("cover %s: cannot decode (%s)", src, stbi_failure_reason()); if (img) stbi_image_free(img); return 0; }
+    static unsigned char out[128 * 128 * 4];
+    int s = w < h ? w : h, x0 = (w - s) / 2, y0 = (h - s) / 2;
+    for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {       /* box average of the source pixels under each output pixel */
+        int sx0 = x0 + x * s / 128, sx1 = x0 + (x + 1) * s / 128, sy0 = y0 + y * s / 128, sy1 = y0 + (y + 1) * s / 128;
+        if (sx1 <= sx0) sx1 = sx0 + 1;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        unsigned acc[4] = {0}, cnt = 0;
+        for (int yy = sy0; yy < sy1 && yy < h; yy++) for (int xx = sx0; xx < sx1 && xx < w; xx++) {
+            const unsigned char *p = img + ((size_t)yy * w + xx) * 4;
+            for (int q = 0; q < 4; q++) acc[q] += p[q];
+            cnt++;
+        }
+        for (int q = 0; q < 4; q++) out[(y * 128 + x) * 4 + q] = (unsigned char)(cnt ? acc[q] / cnt : 0);
+    }
+    stbi_image_free(img);
+    char dst[256]; snprintf(dst, sizeof dst, DIR_ "/covers/%d.rgba", k);
+    FILE *f = fopen(dst, "wb");
+    int ok = f && fwrite(out, 1, sizeof out, f) == sizeof out;
+    if (f) fclose(f);
+    L("cover %s (%dx%d) -> %s %s", src, w, h, dst, ok ? "OK" : "write failed");
+    return ok;
+}
+static void station_info(int k) {
+    snprintf(g_f[k].shown, sizeof g_f[k].shown, "%s", g_f[k].name);
+    g_f[k].cover = 0;
+    char dst[256]; snprintf(dst, sizeof dst, DIR_ "/covers/%d.rgba", k); unlink(dst);
+    for (int d = 0; d < g_f[k].nd; d++) {
+        char p[512]; FILE *f;
+        snprintf(p, sizeof p, "%s/station.txt", g_f[k].dirs[d]);
+        if ((f = fopen(p, "r"))) {
+            char l[128];
+            while (fgets(l, sizeof l, f)) {
+                size_t m = strlen(l); while (m && (l[m - 1] == '\n' || l[m - 1] == '\r' || l[m - 1] == ' ')) l[--m] = 0;
+                char *s = l; while (*s == ' ' || *s == '\t') s++;
+                if (!*s || *s == '#') continue;
+                snprintf(g_f[k].shown, sizeof g_f[k].shown, "%s", s);
+                break;
+            }
+            fclose(f);
+        }
+        static const char *const cv[] = { "cover.png", "cover.jpg", "cover.jpeg", "cover.PNG", "cover.JPG" };
+        for (int i = 0; i < 5 && !g_f[k].cover; i++) {
+            snprintf(p, sizeof p, "%s/%s", g_f[k].dirs[d], cv[i]);
+            if (!access(p, F_OK)) g_f[k].cover = cover_write(p, k);
+        }
+        if (!g_f[k].cover) {                   /* no cover.*: the first .png / .jpg / .jpeg in the folder */
+            DIR *dd = opendir(g_f[k].dirs[d]); struct dirent *e;
+            while (dd && !g_f[k].cover && (e = readdir(dd))) {
+                const char *x = strrchr(e->d_name, '.');
+                if (e->d_name[0] == '.' || !x || (strcasecmp(x, ".png") && strcasecmp(x, ".jpg") && strcasecmp(x, ".jpeg"))) continue;
+                snprintf(p, sizeof p, "%s/%s", g_f[k].dirs[d], e->d_name);
+                g_f[k].cover = cover_write(p, k);
+            }
+            if (dd) closedir(dd);
+        }
+    }
+    for (char *c = g_f[k].shown; *c; c++) if (*c == '|') *c = '/';     /* folders.txt uses | */
+}
+static void scan(const char *dir) {
+    scan_files(dir, "Custom");
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    char names[MAXF * 2][64]; int nn = 0;
+    while ((e = readdir(d)) && nn < MAXF * 2) {
+        if (e->d_name[0] == '.' || strlen(e->d_name) >= 64) continue;
+        char p[512]; struct stat st;
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        if (stat(p, &st) || !S_ISDIR(st.st_mode)) continue;
+        snprintf(names[nn++], 64, "%s", e->d_name);
+    }
+    closedir(d);
+    for (int a = 1; a < nn; a++) for (int b = a; b > 0 && strcmp(names[b - 1], names[b]) > 0; b--) {   /* by name */
+        char t[64]; memcpy(t, names[b], 64); memcpy(names[b], names[b - 1], 64); memcpy(names[b - 1], t, 64);
+    }
+    for (int k = 0; k < nn; k++) { char p[512]; snprintf(p, sizeof p, "%s/%s", dir, names[k]); scan_files(p, names[k]); }
+}
 static int cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+/* ---- song tags (issue #146): "Artist - Title" from the file's own tags, the file name when there are none ----
+   MP3: ID3v2.2/2.3/2.4 (TIT2/TPE1, TT2/TP1; Latin-1, UTF-16 with BOM, UTF-16BE, UTF-8), else ID3v1 at the end.
+   FLAC: VORBIS_COMMENT TITLE= / ARTIST=. Out as UTF-8, control chars become spaces. */
+static void tg_put(char *o, size_t n, size_t *k, uint32_t c) {
+    if (c < 0x20 || c == 0x7F) c = ' ';
+    char t[4]; int m;
+    if (c < 0x80) { t[0] = (char)c; m = 1; }
+    else if (c < 0x800) { t[0] = (char)(0xC0 | c >> 6); t[1] = (char)(0x80 | (c & 63)); m = 2; }
+    else if (c < 0x10000) { t[0] = (char)(0xE0 | c >> 12); t[1] = (char)(0x80 | (c >> 6 & 63)); t[2] = (char)(0x80 | (c & 63)); m = 3; }
+    else { t[0] = (char)(0xF0 | c >> 18); t[1] = (char)(0x80 | (c >> 12 & 63)); t[2] = (char)(0x80 | (c >> 6 & 63)); t[3] = (char)(0x80 | (c & 63)); m = 4; }
+    if (*k + (size_t)m >= n) return;
+    memcpy(o + *k, t, (size_t)m); *k += (size_t)m;
+}
+static void tg_trim(char *o) {
+    size_t l = strlen(o);
+    while (l && o[l - 1] == ' ') o[--l] = 0;
+    size_t s = 0; while (o[s] == ' ') s++;
+    if (s) memmove(o, o + s, strlen(o + s) + 1);
+}
+static void tg_text(const uint8_t *p, size_t len, char *o, size_t n) {   /* ID3 text frame body -> UTF-8 */
+    size_t k = 0; o[0] = 0;
+    if (!len || n < 2) return;
+    uint8_t enc = p[0]; p++; len--;
+    if (enc == 1 || enc == 2) {
+        int be = enc == 2;
+        if (len >= 2 && p[0] == 0xFF && p[1] == 0xFE) { be = 0; p += 2; len -= 2; }
+        else if (len >= 2 && p[0] == 0xFE && p[1] == 0xFF) { be = 1; p += 2; len -= 2; }
+        for (size_t i = 0; i + 1 < len; i += 2) {
+            uint32_t c = be ? (uint32_t)(p[i] << 8 | p[i + 1]) : (uint32_t)(p[i + 1] << 8 | p[i]);
+            if (!c) break;
+            if (c >= 0xD800 && c < 0xDC00 && i + 3 < len) {
+                uint32_t d = be ? (uint32_t)(p[i + 2] << 8 | p[i + 3]) : (uint32_t)(p[i + 3] << 8 | p[i + 2]);
+                if (d >= 0xDC00 && d < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i += 2; }
+            }
+            tg_put(o, n, &k, c);
+        }
+    } else if (enc == 3) {
+        for (size_t i = 0; i < len && p[i] && k + 1 < n; i++) o[k++] = p[i] < 0x20 ? ' ' : (char)p[i];
+    } else {
+        for (size_t i = 0; i < len && p[i]; i++) tg_put(o, n, &k, p[i]);
+    }
+    o[k] = 0; tg_trim(o);
+}
+static uint32_t tg_ss(const uint8_t *b) { return (uint32_t)(b[0] & 0x7F) << 21 | (uint32_t)(b[1] & 0x7F) << 14 | (uint32_t)(b[2] & 0x7F) << 7 | (b[3] & 0x7F); }
+static void tg_id3(FILE *f, char *ti, char *ar, size_t n) {
+    uint8_t h[10];
+    if (fread(h, 1, 10, f) == 10 && !memcmp(h, "ID3", 3) && h[3] >= 2 && h[3] <= 4) {
+        uint32_t sz = tg_ss(h + 6);
+        if (sz > 4u << 20) sz = 4u << 20;
+        uint8_t *t = malloc(sz ? sz : 1);
+        if (t && fread(t, 1, sz, f) == sz) {
+            int v = h[3]; size_t at = 0;
+            if ((h[5] & 0x80) && v < 4) {                      /* tag-wide unsynchronisation (2.2 / 2.3): undo FF 00 */
+                size_t w = 0;
+                for (size_t i = 0; i < sz; i++) { t[w++] = t[i]; if (t[i] == 0xFF && i + 1 < sz && !t[i + 1]) i++; }
+                sz = (uint32_t)w;
+            }
+            if ((h[5] & 0x40) && v >= 3 && sz >= 4)            /* extended header */
+                at = v == 4 ? tg_ss(t) : 4 + ((uint32_t)t[0] << 24 | (uint32_t)t[1] << 16 | (uint32_t)t[2] << 8 | t[3]);
+            size_t hl = v == 2 ? 6 : 10;
+            while (at + hl <= sz && t[at]) {
+                const uint8_t *fr = t + at; uint32_t fl;
+                if (v == 2) fl = (uint32_t)fr[3] << 16 | (uint32_t)fr[4] << 8 | fr[5];
+                else if (v == 4) fl = tg_ss(fr + 4);
+                else fl = (uint32_t)fr[4] << 24 | (uint32_t)fr[5] << 16 | (uint32_t)fr[6] << 8 | fr[7];
+                if (fl > sz - at - hl) break;
+                int skip = v >= 3 && (v == 4 ? (fr[9] & 0x0E) : (fr[9] & 0xC0));   /* compressed / encrypted / unsync frame */
+                if (!skip) {
+                    if (!memcmp(fr, v == 2 ? "TT2" : "TIT2", v == 2 ? 3 : 4)) tg_text(fr + hl, fl, ti, n);
+                    else if (!memcmp(fr, v == 2 ? "TP1" : "TPE1", v == 2 ? 3 : 4)) tg_text(fr + hl, fl, ar, n);
+                }
+                at += hl + fl;
+            }
+        }
+        free(t);
+    }
+    if (ti[0]) return;
+    uint8_t v1[128];                                           /* ID3v1: the last 128 bytes */
+    if (!fseek(f, -128, SEEK_END) && fread(v1, 1, 128, f) == 128 && !memcmp(v1, "TAG", 3)) {
+        size_t k = 0;
+        for (int i = 3; i < 33 && v1[i]; i++) tg_put(ti, n, &k, v1[i]);
+        ti[k] = 0; tg_trim(ti);
+        if (!ar[0]) { k = 0; for (int i = 33; i < 63 && v1[i]; i++) tg_put(ar, n, &k, v1[i]); ar[k] = 0; tg_trim(ar); }
+    }
+}
+static int tg_key(const uint8_t *b, const char *k) {   /* case-insensitive prefix (no strncasecmp: PS5 libc imports) */
+    for (; *k; b++, k++) { uint8_t c = *b; if (c >= 'a' && c <= 'z') c -= 32; if (c != (uint8_t)*k) return 0; }
+    return 1;
+}
+static uint32_t tg_le(const uint8_t *b) { return b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24; }
+static void tg_flac(FILE *f, char *ti, char *ar, size_t n) {
+    uint8_t h[4];
+    if (fread(h, 1, 4, f) != 4 || memcmp(h, "fLaC", 4)) return;
+    for (int blocks = 0; blocks < 64 && fread(h, 1, 4, f) == 4; blocks++) {
+        uint32_t len = (uint32_t)h[1] << 16 | (uint32_t)h[2] << 8 | h[3];
+        if ((h[0] & 0x7F) == 4) {                              /* VORBIS_COMMENT */
+            uint8_t *b = len < (1u << 20) ? malloc(len ? len : 1) : NULL;
+            if (b && fread(b, 1, len, f) == len && len >= 8) {
+                uint64_t at = 4 + (uint64_t)tg_le(b);
+                if (at + 4 <= len) {
+                    uint32_t cnt = tg_le(b + at); at += 4;
+                    for (uint32_t i = 0; i < cnt && at + 4 <= len; i++) {
+                        uint32_t cl = tg_le(b + at); at += 4;
+                        if (cl > len - at) break;
+                        char *dst = NULL; uint32_t kl = 0;
+                        if (cl > 6 && tg_key(b + at, "TITLE=")) { dst = ti; kl = 6; }
+                        else if (cl > 7 && tg_key(b + at, "ARTIST=")) { dst = ar; kl = 7; }
+                        if (dst && !dst[0]) {
+                            size_t m = cl - kl < n - 1 ? cl - kl : n - 1;
+                            memcpy(dst, b + at + kl, m); dst[m] = 0;
+                            for (size_t j = 0; j < m; j++) if ((uint8_t)dst[j] < 0x20) dst[j] = ' ';
+                            tg_trim(dst);
+                        }
+                        at += cl;
+                    }
+                }
+            }
+            free(b);
+            return;
+        }
+        if (h[0] & 0x80) return;                               /* last metadata block */
+        if (fseek(f, (long)len, SEEK_CUR)) return;
+    }
+}
+static char g_song_ti[160], g_song_ar[160];   /* the song's title and artist (artist "" = none) for the wheel label */
 static const char *title_of(const char *p, char *out, size_t n) {
+    g_song_ti[0] = g_song_ar[0] = 0;
+    if (g_use_tags) {
+        char ti[160] = "", ar[160] = "";
+        FILE *f = fopen(p, "rb");
+        if (f) {
+            const char *e = strrchr(p, '.');
+            if (e && !strcasecmp(e, ".flac")) tg_flac(f, ti, ar, sizeof ti);
+            else if (e && !strcasecmp(e, ".mp3")) tg_id3(f, ti, ar, sizeof ti);
+            fclose(f);
+        }
+        if (ti[0]) {
+            snprintf(g_song_ti, sizeof g_song_ti, "%s", ti); snprintf(g_song_ar, sizeof g_song_ar, "%s", ar);
+            if (ar[0]) snprintf(out, n, "%s - %s", ar, ti); else snprintf(out, n, "%s", ti);
+            return out;
+        }
+    }
     const char *b = strrchr(p, '/');
     snprintf(out, n, "%s", b ? b + 1 : p);
     char *dot = strrchr(out, '.');
     if (dot) *dot = 0;
+    snprintf(g_song_ti, sizeof g_song_ti, "%s", out);
     return out;
+}
+/* copy at most max bytes of s, never cutting a UTF-8 character, and never leaving a "~" that the game reads as a code */
+static size_t lbl_part(char *dst, size_t room, const char *s, size_t max) {
+    size_t n = strlen(s); if (n > max) { n = max; while (n && ((unsigned char)s[n] & 0xC0) == 0x80) n--; }
+    if (n >= room) n = room ? room - 1 : 0;
+    size_t k = 0; for (size_t i = 0; i < n; i++) dst[k++] = s[i] == '~' ? '-' : s[i];
+    dst[k] = 0; return k;
 }
 
 // ---------------- commands ----------------
-enum { C_NONE, C_NEXT, C_PREV, C_STOP, C_JUMP };
+enum { C_NONE, C_NEXT, C_PREV, C_STOP, C_JUMP, C_FOLDER };
+static int g_want_folder = -1;
 static int g_paused;                           // what the service was told (user pause OR auto pause)
-static int g_user_pause = 1, g_auto_pause;   /* starts Off: plays only after Radio -> On (VI-Radio tab / resume), unless autostart=1 */
+static int g_user_pause = 1, g_auto_pause;   /* starts Off: plays only after Radio -> On (VI-PATCH tab / resume), unless autostart=1 */
 static void apply_pause(void) {
     int eff = g_user_pause || g_auto_pause;
     if (eff == g_paused) return;
@@ -165,7 +443,7 @@ static void apply_pause(void) {
     pkt(eff ? 6 : 7, NULL, 0);
 }
 static double g_cmd_t;
-static int g_ctl = -1;                         // UDP 127.0.0.1:47995 control port (VI-Radio Settings rows)
+static int g_ctl = -1;                         // UDP 127.0.0.1:9112 control port (VI-PATCH Settings rows)
 static int g_cur;                              // playlist index now playing
 static char g_title[256];
 static void apply_mode(void);
@@ -177,6 +455,11 @@ static int do_cmd(const char *c) {
         apply_mode();
         notify("📻 mode: %s", g_mode_car ? "in vehicles" : "everywhere");
         return C_NONE;
+    }
+    if (!strncmp(c, "folder", 6)) {             /* the payload: the player tuned folder station N */
+        int k = atoi(c + 6);
+        if (k < 0 || k >= g_nf || k == g_fcur) return C_NONE;
+        g_want_folder = k; return C_FOLDER;
     }
     if (!strncmp(c, "next", 4)) return C_NEXT;
     if (!strncmp(c, "prev", 4)) return C_PREV;
@@ -263,8 +546,8 @@ static pid_t find_gta(void) {
 static int grd(uint64_t va, void *dst, size_t n) { return g_gpid >= 0 && onion_proc_copyout(g_gpid, va, dst, n) == 0; }
 static int gwr(uint64_t va, const void *src, size_t n) { return g_gpid >= 0 && onion_proc_copyin(g_gpid, va, src, n) == 0; }
 
-// ---------------- radio inject: ring in game memory (runs/radioinject/ri.c, state at RVA 0xE7C6E00) ----------------
-#define RI_STATE  0xE7C6E00u
+// ---------------- radio inject: ring in game memory (runs/radioinject/ri.c, state at RVA 0xE804140) ----------------
+#define RI_STATE  0xE804140u
 #define RI_MAGIC  0x53415249u                  /* "IRAS", written by the standalone payload (stock VI-Patch uses "IRAD") */
 #define RI_NFR    65536u                       /* ring frames */
 #define RI_BLK    0xC00u                       /* the cave's block before the ring data */
@@ -274,12 +557,10 @@ static uint64_t g_ri_ring;                     /* ring we are writing to (0 = no
 static uint32_t g_ri_w;                        /* our write position (frames) */
 static uint32_t g_ri_flush;
 static double g_ri_log;
-#define RI_TITLE  0xE7C6CC0u                   /* song line text (192 B), shown under Custom through names key VIP_RADIO_SONG */
+#define RI_TITLE  0xE804000u                   /* song line text (192 B), shown under Custom through names key VIP_RADIO_SONG */
 static char g_ri_title[192];
 static void ri_title(void) {                   /* the current song name into the game (also after the game cleared it) */
     if (g_gpid < 0) return;
-    struct ri_st st;
-    if (!ri_state(&st)) return;
     size_t n = strnlen(g_ri_title, sizeof g_ri_title - 1);
     char b[192]; memcpy(b, g_ri_title, n); b[n] = 0;
     gwr(g_gbase + RI_TITLE, b, n + 1);
@@ -288,8 +569,6 @@ static int ri_state(struct ri_st *st) {
     return grd(g_gbase + RI_STATE, st, sizeof *st) && st->ver == RI_MAGIC;
 }
 static void ri_gain(void) {
-    struct ri_st st;
-    if (!ri_state(&st)) return;
     float gn = (float)(g_volume < 0 ? 0 : g_volume > 100 ? 100 : g_volume) / 100.0f / 32768.0f;
     gwr(g_gbase + RI_STATE + 0x20, &gn, 4);
 }
@@ -321,8 +600,6 @@ static long ri_fill(void) {
 static void ri_pkt(uint8_t type, const void *data, int bytes) {
     if (type == 5) { ri_gain(); return; }      /* volume: g_volume is already set */
     if (type == 8) {                           /* next / previous: drop what is queued */
-        struct ri_st st;
-        if (!ri_state(&st)) return;
         g_ri_flush++; gwr(g_gbase + RI_STATE + 0x40, &g_ri_flush, 4); return;
     }
     if (type != 2 || !g_ri_ring || bytes <= 0) return;
@@ -333,8 +610,6 @@ static void ri_pkt(uint8_t type, const void *data, int bytes) {
         if (!gwr(g_ri_ring + RI_BLK + (uint64_t)at * 4, p, (size_t)k * 4)) { L("inject: ring write failed"); g_ri_ring = 0; return; }
         g_ri_w += k; p += k * 4; n -= k;
     }
-    struct ri_st st;
-    if (!ri_state(&st)) return;
     gwr(g_gbase + RI_STATE + 0x10, &g_ri_w, 4);
 }
 // 1 in a vehicle, 0 on foot, -1 unknown (no player ped yet / loading)
@@ -568,31 +843,29 @@ static int play(const char *path, double start) {
     if (start > 0.5 && !vr_seek(d, (unsigned long long)(start * rate))) g_pos_s = start;
     g_lvl = track_gain(g_cur);
     notify("📻 %s", title_of(path, g_title, sizeof g_title));
-    if (g_inject) { snprintf(g_ri_title, sizeof g_ri_title, "%s", g_title); ri_title(); }
+    if (g_inject) {   /* wheel label lines: station (folder name with folders, else "Custom"), title, artist (if any).
+                         ~n~ = the game's line break. Kept <= 80 bytes: the payload adds the skip hint into a 128-byte label. */
+        char a[32], b[40], c[32]; size_t k;
+        lbl_part(a, sizeof a, g_nf > 1 ? g_f[g_fcur].shown : "Custom", 22);
+        lbl_part(b, sizeof b, g_song_ti, 30);
+        lbl_part(c, sizeof c, g_song_ar, 22);
+        k = (size_t)snprintf(g_ri_title, sizeof g_ri_title, "%s~n~%s", a, b);
+        if (c[0] && k < sizeof g_ri_title) snprintf(g_ri_title + k, sizeof g_ri_title - k, "~n~%s", c);
+        ri_title();
+    }
     L("playing %s (%u Hz, %u ch) at %.0f s, level %.2f", path, rate, ch, g_pos_s, g_lvl);
     static int16_t in[CHUNK * 8];
-    static int16_t src[(CHUNK + 1) * 2];
     static int16_t out[PKT * 2];
     static float outf[PKT * 2];
-    double step = rate / 48000.0, pos = 0;
-    int k = 0, have_last = 0, cmd = C_NONE;
-    for (;;) {
+    rs_t rs;                                     // to 48 kHz (resample.h, lowbit PR #173; was linear interpolation)
+    if (rs_open(&rs, rate, CHUNK)) { L("cannot play %u Hz", rate); vr_close(d); return C_NONE; }
+    int k = 0, end = 0, cmd = C_NONE;
+    while (!end) {
         long got = vr_read(d, in, CHUNK);
-        if (got <= 0) break;
-        // src[0] = last frame of the previous chunk, src[1..got] = this chunk, as stereo
-        if (!have_last) { src[0] = 0; src[1] = 0; }
-        for (long i = 0; i < got; i++) {
-            int l = in[i * ch], r = ch > 1 ? in[i * ch + 1] : l;
-            src[2 * (i + 1)] = (int16_t)l;
-            src[2 * (i + 1) + 1] = (int16_t)r;
-        }
-        if (!have_last) { src[0] = src[2]; src[1] = src[3]; have_last = 1; }
-        for (; pos < (double)got; pos += step) {             // linear resample to 48 kHz
-            int i = (int)pos;
-            double f = pos - i;
-            outf[2 * k] = (float)((1 - f) * src[2 * i] + f * src[2 * i + 2]);
-            outf[2 * k + 1] = (float)((1 - f) * src[2 * i + 1] + f * src[2 * i + 3]);
-            if (++k == PKT) {
+        if (got > 0) rs_push(&rs, in, got, ch);
+        else { rs_flush(&rs); end = 1; }
+        for (int n; (n = rs_pull(&rs, outf + 2 * k, PKT - k)) > 0;) {
+            if ((k += n) == PKT) {
                 if ((cmd = wait_room())) goto done;
                 /* level (glides to the measured value) and a peak limiter: never above 30000 */
                 float g0 = g_lvl, g1 = g_lvl + (track_gain(g_cur) - g_lvl) * 0.02f, peak = 0;
@@ -608,15 +881,13 @@ static int play(const char *path, double start) {
                 k = 0;
             }
         }
-        pos -= (double)got;
-        src[0] = src[2 * got];
-        src[1] = src[2 * got + 1];
     }
     if (k) {
         for (int j = 0; j < k * 2; j++) { float v = outf[j] * g_lvl * g_lim; out[j] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
         pkt(2, out, k * 4);
     }
 done:
+    rs_close(&rs);
     vr_close(d);
     return cmd;
 }
@@ -625,7 +896,7 @@ int main(void) {
     mkdir("/data/vi-radio", 0777);
     mkdir(DIR_, 0777);
     g_log = fopen(DIR_ "/radio.log", "w");
-    L("VI-Radio player v1");
+    L("VI-Patch radio player v1");
 
     int lock = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in la;
@@ -644,15 +915,37 @@ int main(void) {
     if (bind(g_ctl, (struct sockaddr *)&la, sizeof la)) { L("control port 47995 busy: cmd.txt only"); close(g_ctl); g_ctl = -1; }
 
     load_settings();
-    scan(DIR_);
+    scan(MUSIC_DIR);
     for (int u = 0; u < 8; u++) { char p[32]; snprintf(p, sizeof p, "/mnt/usb%d/radio", u); scan(p); }
-    if (!g_nt) { notify("📻 no music found in %s or USB:/radio", DIR_); return 1; }
+    if (!g_nt) { notify("📻 no music found in %s or USB:/radio", MUSIC_DIR); return 1; }
     qsort(g_tracks, g_nt, sizeof g_tracks[0], cmp);
     if (g_shuffle) {
         srand((unsigned)time(NULL));
         for (int i = g_nt - 1; i > 0; i--) { int j = rand() % (i + 1); char *x = g_tracks[i]; g_tracks[i] = g_tracks[j]; g_tracks[j] = x; }
     }
     L("%d tracks, shuffle %d, volume %d, mode %s", g_nt, g_shuffle, g_volume, g_mode_car ? "car" : "always");
+    {   /* sorting / shuffling moved the tracks: their folder again from the path (parent "radio" = Custom) */
+        for (int t = 0; t < g_nt; t++) {
+            char d[512]; snprintf(d, sizeof d, "%s", g_tracks[t]);
+            char *sl = strrchr(d, '/'); if (sl) *sl = 0;
+            const char *pn = strrchr(d, '/'); pn = pn ? pn + 1 : d;
+            g_tf[t] = folder_of(strcmp(pn, "radio") ? pn : "Custom");
+        }
+        FILE *ff = fopen(DIR_ "/folders.txt.tmp", "w");
+        for (int k = 0; k < g_nf; k++) {
+            g_f[k].ord = malloc(sizeof(int) * (size_t)g_nt);
+            g_f[k].n = 0;
+        }
+        for (int t = 0; t < g_nt; t++) if (g_tf[t] >= 0 && g_tf[t] < g_nf && g_f[g_tf[t]].ord) g_f[g_tf[t]].ord[g_f[g_tf[t]].n++] = t;
+        if (ff) fprintf(ff, "%d\n", g_nf);
+        mkdir(DIR_ "/covers", 0777);
+        for (int k = 0; k < g_nf; k++) {
+            station_info(k);
+            L("folder %d \"%s\" (shown \"%s\", cover %s): %d songs", k, g_f[k].name, g_f[k].shown, g_f[k].cover ? "yes" : "no", g_f[k].n);
+            if (ff) fprintf(ff, "%d|%d|%d|%s\n", k, g_f[k].n, g_f[k].cover, g_f[k].shown);   /* k|songs|cover 0/1|name */
+        }
+        if (ff) { fclose(ff); rename(DIR_ "/folders.txt.tmp", DIR_ "/folders.txt"); }
+    }
     load_loudness();
 
     g_inject = access(DIR_ "/tv.txt", F_OK) != 0;   /* default: the game's own radio; tv.txt = old ShellUI TV path */
@@ -670,38 +963,50 @@ int main(void) {
     pkt(1, NULL, 0);
     apply_pause();                             /* starts Off unless autostart=1 */
 
-    int i = 0; double start = 0;
-    if (g_inject) {                            /* live broadcast: on air from a random song and point */
-        srand((unsigned)time(NULL) ^ (unsigned)getpid());
-        i = rand() % g_nt;
-        double d = track_dur(i);
-        start = d > 30 ? (rand() % 1000) / 1000.0 * (d - 20) : 0;
-        L("broadcast starts at song %d/%d, %.0f s in", i + 1, g_nt, start);
+    /* every folder starts on air at a random song and point (live broadcast) and keeps its place while another plays */
+    srand((unsigned)time(NULL) ^ (unsigned)getpid());
+    for (int k = 0; k < g_nf; k++) {
+        if (!g_f[k].n) continue;
+        g_f[k].pos = g_inject ? rand() % g_f[k].n : 0;
+        double d = track_dur(g_f[k].ord[g_f[k].pos]);
+        g_f[k].start = g_inject && d > 30 ? (rand() % 1000) / 1000.0 * (d - 20) : 0;
     }
+    g_fcur = 0;
+    while (g_fcur < g_nf - 1 && !g_f[g_fcur].n) g_fcur++;
+    L("broadcast starts in folder %d \"%s\" at song %d/%d, %.0f s in", g_fcur, g_f[g_fcur].name, g_f[g_fcur].pos + 1, g_f[g_fcur].n, g_f[g_fcur].start);
     for (;;) {
+        int fn = g_f[g_fcur].n, pos = g_f[g_fcur].pos, i = g_f[g_fcur].ord[pos];
+        double start = g_f[g_fcur].start;
+        g_f[g_fcur].start = 0;
         g_cur = i;
         int c = play(g_tracks[i], start);
-        start = 0;
         if (c == C_STOP) break;
+        if (c == C_FOLDER) {                   /* another folder station: this one keeps its place */
+            g_f[g_fcur].start = g_pos_s > (double)RI_HIGH / 48000.0 ? g_pos_s - (double)RI_HIGH / 48000.0 : 0;
+            pkt(8, NULL, 0);
+            int k = g_want_folder; g_want_folder = -1;
+            if (k >= 0 && k < g_nf && g_f[k].n) { g_fcur = k; L("folder %d \"%s\": song %d/%d at %.0f s", k, g_f[k].name, g_f[k].pos + 1, g_f[k].n, g_f[k].start); }
+            continue;
+        }
         if (c == C_JUMP) {                     /* the station moved on while nobody listened */
             double t = g_pos_s - (double)RI_HIGH / 48000.0 + g_lb_jump, total = 0;
             g_lb_jump = 0;
             pkt(8, NULL, 0);
-            for (int k = 0; k < g_nt; k++) { double d = track_dur(k); if (d > 0) total += d; }
+            for (int k = 0; k < fn; k++) { double d = track_dur(g_f[g_fcur].ord[k]); if (d > 0) total += d; }
             if (total > 1 && t > total) t = fmod(t, total);
-            for (int guard = 0; guard < g_nt * 2; guard++) {
-                double d = track_dur(i);
+            for (int guard = 0; guard < fn * 2; guard++) {
+                double d = track_dur(g_f[g_fcur].ord[pos]);
                 if (d > 0 && t < d - 1) break;
                 t -= d > 0 ? d : 0;
                 if (t < 0) t = 0;
-                i = (i + 1) % g_nt;
+                pos = (pos + 1) % fn;
             }
-            start = t;
-            L("broadcast: on air now song %d/%d at %.0f s", i + 1, g_nt, start);
+            g_f[g_fcur].pos = pos; g_f[g_fcur].start = t;
+            L("broadcast: on air now song %d/%d at %.0f s", pos + 1, fn, t);
             continue;
         }
         if (c == C_NEXT || c == C_PREV) pkt(8, NULL, 0);   // drop what is still queued of this track
-        i = c == C_PREV ? (i + g_nt - 1) % g_nt : (i + 1) % g_nt;
+        g_f[g_fcur].pos = c == C_PREV ? (pos + fn - 1) % fn : (pos + 1) % fn;
     }
     pkt(8, NULL, 0);
     pkt(3, NULL, 0);

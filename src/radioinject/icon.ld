@@ -1,5 +1,5 @@
-IC      = 0xE7C6E50;
-NAMES   = 0x8F6B880;
+IC      = 0xE804190;
+NAMES   = 0xE805200;
 FACTORY = 0x8EE1900;
 GETTEX  = 0x8EF1290;
 ENTRY(icon_hook)
@@ -8,7 +8,7 @@ SECTIONS {
   . = 0x8F6AE70;
   .text : { *(.text.0hook) *(.text*) }
   ASSERT(. <= 0x8F6AFE0, "icon hook too big")
-  . = 0xE7C6E80;
+  . = 0xE804240;
   .rodata : { *(.rodata*) *(.data*) *(.bss*) *(COMMON) }
   ASSERT(SIZEOF(.rodata) == 0, "no constants in memory")
   /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) }

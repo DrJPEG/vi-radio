@@ -1,10 +1,21 @@
-/* VI-Radio radio inject (RADIO-INJECT.md): our songs played by the game's own wave player.
+/* VI-Patch radio inject (RADIO-INJECT.md): our songs played by the game's own wave player.
+ * v2 (stations per folder + live label): besides RS.target, every sound id set in the bitmap RIBM gets the ring.
  * Installed as slot 0 of the game's wave player vtable (RVA 0xA395598, original GenerateFrame 0x6049F0).
  *   1. run the game's GenerateFrame (it decodes 256 samples per channel into the mixer buffers)
  *   2. if this wave player belongs to the target station (word +0x34 == RS.target), overwrite its channel buffers
- *      with 256 frames of our music from the ring (filled by vi-radio-pl.elf through game memory writes)
- * One 256-frame block per mixer tick (game clock [[0xE7BB860] + 0x1548]): every source of the station in the same tick
- * (car, portable radio, both channels) gets the same block.
+ *      with 256 frames of our music from the ring (filled by vi-radio.elf through game memory writes)
+ * One 256-frame block per mixer tick (game clock [[0xE7BB860] + 0x1548]); for RS.target only ONE wave player gets it.
+ * At every song change of its own (every 3 to 5 minutes) the hidden station runs its old and new song's players side
+ * by side for about 1.1 s, both at full voice gain: with the block in both, our music played twice (+4 to +8 dB for a
+ * second, console 2026-12-07). The player that has the music keeps it (RIOW) and the new one gets silence, never the
+ * game's song. The new one takes over when the old one stops, or after HOLD ticks of overlap in a tick the old one
+ * has not had yet (else both would carry that tick: a 5 ms click); not at once, because its voice is silent for its
+ * first 20 to 50 ms (a gap when it got the music at its start). Players of other sound ids (RIBM: folder stations,
+ * live label hop) get the block as before.
+ * Car radio and headphones do not get a player each: a wave player belongs to the station's current song, and one
+ * player serves every source tuned to it (console 2026-12-08: car radio and headphones on the hidden station, three
+ * get-ins, three get-outs, headphones put on beside the playing car; no second player in any tick). So the song
+ * change is the only time two players of RS.target render together.
  * Code pages are execute-only: no constants in memory (K() = immediates), the link fails if anything lands in .rodata.
  */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
@@ -13,9 +24,9 @@ typedef short s16;
 #define NFR  65536u                 /* ring frames (stereo int16), 1.36 s */
 #define BLK  0xC00u               /* block: 256 float L, 256 float R, 256 float mono */
 #define RING_BYTES (BLK + NFR * 4u)
-#define MAGIC 0x53415249u           /* "IRAS": the standalone payload wrote the state (stock VI-Patch uses "IRAD") */
+#define MAGIC 0x53415249u           /* "IRAS": the payload wrote the state (stock VI-Patch uses "IRAD") */
 
-struct RS {                         /* bss 0xE7C6E00 (RVA), 0x50 bytes */
+struct RS {                         /* own block 0xE804140 (RVA), 0x50 bytes */
     u64 mallocfn;                   /* +0x00 payload: game's malloc */
     u64 ring;                       /* +0x08 cave: block (BLK) + NFR frames (int16 stereo) */
     u32 wpos;                       /* +0x10 player: frames written */
@@ -37,6 +48,15 @@ extern struct RS RIST __attribute__((visibility("hidden")));
 extern u64 AUDG __attribute__((visibility("hidden")));     /* [0xE7BB860] audio globals, +0x1548 = mixer tick */
 extern u64 OUTG __attribute__((visibility("hidden")));     /* [0xDD42B98] +0x28 = mixer channel buffers */
 extern u8 GENF(void *wp) __attribute__((visibility("hidden")));
+extern const volatile u8 RIBM[] __attribute__((visibility("hidden")));   /* own 0xE802C00: 1024-bit map of extra station sound ids (payload) */
+struct RO {                         /* own 0xE802C80 (zero at game start): which wave player of RS.target has the music */
+    u32 key;                        /* low half of its address, 0 = none */
+    u32 seen;                       /* mixer tick it last rendered in */
+    u32 cand, since;                /* another player of the station (the new song) and the tick it was first seen */
+    u32 prev, pseen;                /* the player that had it before the hand-over, still playing out, and its last tick */
+};
+extern volatile struct RO RIOW __attribute__((visibility("hidden")));
+#define HOLD 64u                    /* ticks (0.34 s) a new player renders before it takes over from a live old one */
 
 static inline float K(u32 bits) { float f; __asm__("movd %1, %0" : "=x"(f) : "r"(bits)); return f; }
 
@@ -55,7 +75,8 @@ u8 ri_gen(u8 *wp) {
         return r;
     }
     if (!r) return r;
-    if (*(const u16 *)(wp + 0x34) != (u16)s->target) return r;
+    u32 id = *(const u16 *)(wp + 0x34);                     /* target, or any station the payload marked: folder stations, */
+    if (id != (u16)s->target && !(id < 1024 && (RIBM[id >> 3] >> (id & 7) & 1))) return r;   /* the live label hop */
     u64 g = AUDG, o = OUTG;
     if (!g || !o) return r;
     u64 ob = *(const u64 *)(o + 0x28);
@@ -80,6 +101,23 @@ u8 ri_gen(u8 *wp) {
         if (ok) { rp += 256; s->frames++; } else s->under++;
         s->rpos = rp;
     }
+    int silent = 0;                                         /* a second player of RS.target in this tick */
+    if (id == (u16)s->target) {
+        volatile struct RO *o = &RIOW;
+        u32 key = (u32)(u64)wp, alive = o->key && clk - o->seen <= 1;
+        if (key == o->key) {                                /* the one with the music */
+            o->seen = clk;
+            if (o->prev && clk - o->pseen > 1) o->prev = 0;  /* the old one has stopped */
+        } else if (!alive) {                                /* first player, or the one with the music stopped */
+            o->key = key; o->seen = clk; o->cand = 0; o->prev = 0;
+        } else if (key == o->prev) {                        /* the old one playing out after the hand-over */
+            o->pseen = clk; silent = 1;
+        } else {                                            /* a new player while the old one still plays */
+            if (key != o->cand) { o->cand = key; o->since = clk; }
+            if (clk - o->since < HOLD || o->seen == clk) silent = 1;    /* the old one had this tick already */
+            else { o->prev = o->key; o->pseen = o->seen; o->key = key; o->seen = clk; o->cand = 0; }
+        }
+    }
     u32 ch = *(const u16 *)(wp + 0x78);
     if (ch > 8) ch = 8;
     for (u32 i = 0; i < ch; i++) {
@@ -88,7 +126,8 @@ u8 ri_gen(u8 *wp) {
         const float *c = blk + (ch == 1 ? 512 : (i & 1) * 256);
         void *out = (void *)(ob + (u64)slot * 0x400);
         u64 n = 256;
-        __asm__ volatile("rep movsl" : "+D"(out), "+S"(c), "+c"(n) : : "memory");
+        if (silent) __asm__ volatile("rep stosl" : "+D"(out), "+c"(n) : "a"(0) : "memory");
+        else __asm__ volatile("rep movsl" : "+D"(out), "+S"(c), "+c"(n) : : "memory");
     }
     s->lastch = ch;
     s->hits++;

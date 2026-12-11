@@ -1,5 +1,5 @@
-// VI-Radio speaker service - injected into SceShellUI (which has the audio-out budget payloads lack).
-// VI-Radio speaker service (SceShellUI module): stereo, TV only.
+// VI-Patch radio speaker service - injected into SceShellUI (which has the audio-out budget payloads lack).
+// VI-Patch radio speaker service (SceShellUI module): stereo, TV only.
 //
 //   player  -> 127.0.0.1:9110  "VRAD" packets (below)
 //   service -> 127.0.0.1:9119  log lines (ShellUI can't write files; the player saves them)
@@ -26,7 +26,7 @@
 #include <arpa/inet.h>
 
 #define VR_PORT     9110
-#define VR_LOG_PORT 9119
+#define VR_LOG_PORT 47996
 #define GRAIN       256                    // frames per sceAudioOutOutput (5.3 ms)
 #define RING_FRAMES (48000 * 4)            // 4 s stereo
 
@@ -136,7 +136,7 @@ int main(void) {
     g_log_addr.sin_family = AF_INET;
     g_log_addr.sin_port = htons(VR_LOG_PORT);
     g_log_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    L("VI-Radio service v1 starting (pid %d)", (int)getpid());
+    L("VI-Patch radio service v1 starting (pid %d)", (int)getpid());
 
     usleep(500 * 1000);
     int (*ao_init)(void) = sprx_sym("libSceAudioOut.sprx", "sceAudioOutInit");
