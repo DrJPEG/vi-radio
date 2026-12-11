@@ -60,7 +60,7 @@ WAV** files in `/data/vi-radio/music/` (the legacy `/data/vi-patch/radio/` path 
 
 | Other mod | Status |
 |---|---|
-| **ps5-mvfg** - hadobedo Release 30 (test24-era, `ps5-fg-auto`) | **Works** (both load orders). |
+| **ps5-mvfg** - [hadobedo's fork, test builds up to Release 30](https://github.com/hadobedo/ps5-mvfg/releases) (mvfg v0.9-based, `ps5-fg-auto`) | **Works** (both load orders). |
 | **ps5-mvfg** - stock `1.0.0-beta4` (`ps5-fg-ng`) | **Works**: the payload places its caves cooperatively, so ps5-fg-ng loads and its in-game Settings menu keeps working, beside Custom Radio (name, icon, audio). |
 | **ps5-mvfg** - v0.10-era (`ps5-fg-autotest32`) | Not compatible: its launch hook occupies the text-padding loader cave; upstream request pending. |
 | **Stock VI-Patch 1.9.5** | Supported with `Custom radio=0` **and** `Unlock hidden settings=0`. |
