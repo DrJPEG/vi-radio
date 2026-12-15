@@ -546,8 +546,8 @@ static pid_t find_gta(void) {
 static int grd(uint64_t va, void *dst, size_t n) { return g_gpid >= 0 && onion_proc_copyout(g_gpid, va, dst, n) == 0; }
 static int gwr(uint64_t va, const void *src, size_t n) { return g_gpid >= 0 && onion_proc_copyin(g_gpid, va, src, n) == 0; }
 
-// ---------------- radio inject: ring in game memory (runs/radioinject/ri.c, state at RVA 0xE804140) ----------------
-#define RI_STATE  0xE804140u
+// ---------------- radio inject: ring in game memory (runs/radioinject/ri.c, state at RVA 0xE884140) ----------------
+#define RI_STATE  0xE884140u
 #define RI_MAGIC  0x53415249u                  /* "IRAS", written by the standalone payload (stock VI-Patch uses "IRAD") */
 #define RI_NFR    65536u                       /* ring frames */
 #define RI_BLK    0xC00u                       /* the cave's block before the ring data */
@@ -557,7 +557,7 @@ static uint64_t g_ri_ring;                     /* ring we are writing to (0 = no
 static uint32_t g_ri_w;                        /* our write position (frames) */
 static uint32_t g_ri_flush;
 static double g_ri_log;
-#define RI_TITLE  0xE804000u                   /* song line text (192 B), shown under Custom through names key VIP_RADIO_SONG */
+#define RI_TITLE  0xE884000u                   /* song line text (192 B), shown under Custom through names key VIP_RADIO_SONG */
 static char g_ri_title[192];
 static void ri_title(void) {                   /* the current song name into the game (also after the game cleared it) */
     if (g_gpid < 0) return;

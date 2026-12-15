@@ -1,0 +1,115 @@
+# VI-Radio signature facts - PPSA38500 (GTA VI) 01.002.001
+#
+# Licence: data CC0-1.0; format and tools GPL-3.0-or-later.
+# Provenance: every address below comes from docs/RE-CROSSVALIDATION.md (our book vs
+# Radio 305) or src/patches.h (01.002.001 original bytes), never from a guess. Each
+# check line cites the source of its expected value.
+#
+# Convention: all keys are module-relative (RVA). Absolute VA = eboot_base + RVA.
+# The game's eboot base is 0x400000 on 01.002.001 (docs/RE-CROSSVALIDATION.md line 55).
+#
+# Runtime format (src/sig_values.c):
+#   name = 0x<rva>                 fact: a resolved module-relative address
+#   check.<rva> = 0x<u32>|...      dword at base+rva must equal one of the values
+#   checkq.<rva> = 0x<u64>|...     qword at base+rva must equal one of the values
+#   check.rel.<rva> = ...          same, after subtracting eboot_base (pointers/targets)
+#   checkq.rel.<rva> = ...
+#   check8.<rva> = <hex>|<hex>   1..8 raw bytes at base+rva must equal one alternative
+#                                  (2..16 even hex digits per alternative)
+#   gate = 3/4                     minimum share of checks that must pass
+#
+# Multiple values per check are deliberate: a site this payload already patched (a
+# relaunch while the payload stayed resident) must still pass. "original|ours" pairs
+# below are the 01.002.001 original and this payload's replacement bytes.
+
+[meta]
+title=PPSA38500
+version=01.002.001
+module_base=0x400000
+gate=3/4
+
+[facts]
+# --- wave player / audio ---------------------------------------------------
+# docs/RE-CROSSVALIDATION.md:5,7,8; src/vipatch.c:1795-1805 (RI_VT, RI_GENF, RI_CAVE).
+wave_player_vtable=0xA395598
+wave_player_generate=0x6049F0
+audio_engine=0xE7BB860
+audio_engine_tick=0xE7BCDA8
+mixer=0xDD42B98
+mixer_pool=0xDD42BC0
+station_current_track=0x1B482B0
+callback_vtable=0xA2EE5A8
+
+# --- radio manager (RVA 0xDCEC6C0 + fields from docs/RE-CROSSVALIDATION.md:11-17,30) --
+radio_mgr=0xDCEC6C0
+radio_mgr.tuned=0xDCED628
+radio_mgr.wheel=0xDCED024
+radio_mgr.count=0xDCECF00
+radio_mgr.list=0xDCEC700
+radio_mgr.vehicle=0xDCED658
+radio_mgr.ui=0xDCEC6C8
+radio_mgr.ui_count=0xDCEC6D0
+radio_mgr.callbacks=0xDCED438
+radio_mgr.radio_on=0xDCED6C8
+
+# --- text store (docs/NAMES-HOOK-CONFLICT.md:35; docs/RE-CROSSVALIDATION.md:33-39) ---
+text_lookup_site=0x1F6B340
+text_store.count=0xE76B244
+text_store.bitmap=0xE76B258
+text_store.pool=0xE76B238
+text_store.stride=0xE76B240
+text_store.lookup=0x8BE9B30
+text_map.group_count=0xE76B360
+text_map.groups=0xE76B368
+text_map.mask=0xE76B370
+
+# --- icons (docs/RE-CROSSVALIDATION.md:19-22,41-43) -------------------------
+icon_site=0x2402FB0
+icon_index.buckets=0xE379C10
+icon_index.counts=0xE377C00
+icon_index.pages=0xE376C00
+icon_slots=0xE76F230
+icon_texture_vtable=0xA398C50
+ui_texture_vtable=0xA3E5C50
+
+# --- input / script events / image ------------------------------------------
+pad0=0xE063630
+pad.held=0xE063660
+pad.prev=0xE063664
+script_events=0xE7688E0
+image.bss_end=0xE7C54E8
+import.error=0xA3EA5F0
+
+# --- custom-radio patch sites (src/patches.h gCRG) --------------------------
+retune_site=0xE4397C
+quiet_site_a=0x6D9D0E
+quiet_site_b=0x6DACB9
+random_pick_site=0x6AD1382
+next_station_site=0xE4416B
+
+[checks]
+# Every expected value is a 01.002.001 original (or this payload's replacement) taken
+# from src/patches.h gCRG at the cited line, or from the vtable contract in vipatch.c.
+#
+# slot 0 of the wave player vtable = GenerateFrame, or our cave after inject.
+# src/vipatch.c:1795-1805, 1930 (accepts RI_GENF or RI_CAVE); RI_CAVE = 0xE882800.
+# NOTE: this slot is an R_X86_64_RELATIVE target in the eboot, so a file read may
+# return 0 (filled to base+0x6049F0 at load); 0 is accepted only for the file dry-run.
+checkq.rel.0xA395598 = 0x6049F0|0xE882800|0x0
+# song-line entry prologue: push rbp; mov rbp,rsp; push r14; push rbx.
+# src/patches.h:403 original "554889e5415653", replacement "e9bb9ecb0c9090".
+check8.0x1B482B0 = 554889e5415653|e9bb9ecb0c9090
+# icon image site: mov rsi,[rcx]; test rsi,rsi; je +0x28.
+# src/vipatch.c:2661-2662 (IP_SITE_ORIG / IP_SITE_NEW).
+check8.0x2402FB0 = 488b314885f67428|e94bfd3f0c909090
+# retune gate: mov r12,[rbp-0x10b8] -> jump to our own-block cave.
+# src/patches.h:395.
+check.0xE4397C = 0x48A58B4C|0x9BE67FE9
+# quiet cave A: same load form, second update-decision site. src/patches.h:398.
+check.0x6D9D0E = 0x60A58B4C|0x12839DE9
+# quiet cave B: same load form, third update-decision site. src/patches.h:399.
+check.0x6DACB9 = 0x60A58B4C|0x127422E9
+# random station pick: idiv dword [rcx+0x964]. src/patches.h:401.
+check.0x6AD1382 = 0x0964B9F7|0xD30D99E9
+# next-station skip: mov rax,[r15+r8*8+0x40]; mov rdx,[rax+0x368]. src/patches.h:405.
+check8.0xE4416B = 488b44d740488b90|e990e09b0d909090

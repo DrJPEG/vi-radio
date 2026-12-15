@@ -2,7 +2,7 @@
 #
 #   text: 0x8F692DC..0x8F6C000  tail of the .text segment up to the next page (code caves, 11 556 B)
 #   bss : 0xE7C54E8..0xE7C8000  tail of the .data/.bss segment up to the next page (state / data, 11 032 B)
-#   own : 0xE800000..0xE840000  the payload's own memory block (vi-radio.c OWN_RVA, 256 KB, RWX), mapped into the game
+#   own : 0xE880000..0xE8C0000  the payload's own memory block (vi-radio.c OWN_RVA, 256 KB, RWX), mapped into the game
 #                               by the payload at every game start: payload-only mods, never in the XML
 #
 # text and bss are only the page padding after a segment: they cannot grow. Mods that only the payload installs
@@ -15,7 +15,6 @@
 #
 # zone | start     | end (excl.) | owner                  | excl     | note
 text   | 0x8F692E0 | 0x8F69380   | First person           |          | camera switch cave
-text   | 0x8F69380 | 0x8F69400   | Own block loader       |          | asm/ownload.asm, one-shot, 127 B (kept out of LPZ Framegen's 0x8F6A600..0x8F6BD31)
 # freed by O6: g_names names cave A + owntab lookup moved to the own block
 text   | 0x8F69580 | 0x8F696FA   | No clothing            |          |
 text   | 0x8F69700 | 0x8F697E9   | Mandy replaces Lucia   | charswap |
@@ -43,41 +42,40 @@ text   | 0x8F6BE00 | 0x8F6BEF0   | 120 Hz                 |          | hz120/hzo
 text   | 0x8F6BF00 | 0x8F6BF5A   | No Bloom               |          |
 text   | 0x8F6BFA8 | 0x8F6BFF8   | FOV                    |          | asm/fov_fp.asm
 #
-bss    | 0xE7C54E8 | 0xE7C5500   | Own block loader       |          | OL_S mailbox 24 B: below ps5-fg-auto's mv_pub (0xE7C5500), outside ps5-fg-ng's 0xE7C6000+; written BEFORE the own block exists
 bss    | 0xE7C6F00 | 0xE7C6F30   | Custom radio           |          | clone mode only (radiocustom/offcave/skipcave): emitter request + skip counters
 bss    | 0xE7C6F30 | 0xE7C6F60   | Custom radio           |          | gate/quiet/randpick/notrack + next-skip counters (O13 Step A: left in bss for now, not the byte ps5-fg-ng probes)
 bss    | 0xE7C6000 | 0xE7C6B00   | Custom radio           |          | clone station (0x670) + asset copy (+0x700, up to 0x400); inject mode never uses it
 bss    | 0xE7C6B00 | 0xE7C6C10   | Gyro aim XML           |          | gyro/xml build state (no constants: its link.ld asserts an empty .rodata)
-# freed by O6/NG: g_names row records moved to the own block (0xE807F00..)
+# freed by O6/NG: g_names row records moved to the own block (0xE887F00..)
 bss    | 0xE7C7D00 | 0xE7C7D48   | Unlock hidden settings |          | own row values (OWNTOG_VAL_0..17)
 bss    | 0xE7C7E00 | 0xE7C7E80   | Freecam                |          | state (struct fcst)
 bss    | 0xE7C7E80 | 0xE7C7EC0   | 120 Hz                 |          | hzopen state
 bss    | 0xE7C7EC0 | 0xE7C7ED8   | Mandy replaces Lucia   | charswap | swapstream state
 bss    | 0xE7C7EC0 | 0xE7C7ED8   | Vicky replaces Lucia   | charswap | swapstream state
 bss    | 0xE7C7F00 | 0xE7C7F08   | Weather fix            |          | Weather 3.3 key
-# freed by O6/NG: VI-Radio requests moved to the own block (0xE808600..)
+# freed by O6/NG: VI-Radio requests moved to the own block (0xE888600..)
 bss    | 0xE7C7F80 | 0xE7C7F90   | FOV                    |          | percent third / first person
 #
-own    | 0xE800000 | 0xE800600   | Gyro aim               |          | gyro/link.ld .text (stub + gyro), 1375 B used
-own    | 0xE800600 | 0xE800800   | Gyro aim               |          | gyro/link.ld .text2, 450 B used
-own    | 0xE800800 | 0xE800900   | Gyro aim               |          | constants (gyro/link.ld .rodata), 120 B used
-own    | 0xE800900 | 0xE800A00   | Gyro aim               |          | settings / state (gyro.c struct S, GY_S)
-own    | 0xE801000 | 0xE801100   | Color filter           |          | own presets' params (CF_HOST_BUF, 21 x 12 B)
-own    | 0xE802000 | 0xE8021A0   | Custom radio           |          | gate / quiet / randpick / notrack caves (1.9.1: 0x8F6B400..)
-own    | 0xE802200 | 0xE802230   | Custom radio           |          | next-skip cave (1.9.1: 0x8F6B744)
-own    | 0xE802300 | 0xE8023C0   | Custom radio           |          | one-shot name capture, CAP_CAVE 179 B (1.9.1: 0x8F6B600)
-own    | 0xE802400 | 0xE802440   | Custom radio           |          | "no song line" cave RI_BLANK v2 37 B + hop station ptr RI_BLANK_HOP 0xE802438 (1.9.1: 0x8F6AFE0)
-own    | 0xE802800 | 0xE802C00   | Custom radio           |          | radioinject/ri.c v2 radio inject, 937 B used (1.9.1: 0x8F6B9A0)
-own    | 0xE802C00 | 0xE802C80   | Custom radio           |          | station bitmap RIBM (1024 sound ids get our music: folder stations, live label hop; ri.c v2)
-own    | 0xE802C80 | 0xE802CA0   | Custom radio           |          | radio inject RIOW (ri.c v2 struct RO): which wave player of Custom has the music, 24 B
-own    | 0xE802D00 | 0xE802F40   | Custom radio           |          | iconpick v2 (runs/iconhold): code 0x73 B, data +0x80, 16 entries {grc, img, uitex} at +0xC0
-own    | 0xE804000 | 0xE804380   | Custom radio           |          | O13 live game state (was game bss): song text 0xC0, label A 0x80, RS 0x50, icon 0x28, blank 8, label B 0x80, name capture 0x80 at +0x300
-own    | 0xE804400 | 0xE804748   | Unlock hidden settings |          | O13 g_names live state (was ps5-fg-ng's alloc_shared): names hit counter +0x0, table record +0x10, 16-byte pair +0x1F0, 152-byte pointer array +0x2B0
-own    | 0xE805000 | 0xE805180   | Unlock hidden settings |          | O6: g_names names cave A (331 B) + owntab lookup (49 B), moved from text 0x8F69400/0x8F6954C
-own    | 0xE805200 | 0xE805320   | Unlock hidden settings |          | O6: g_names cave B (79 B) + text 2 (129 B) + text 3 (62 B), moved from text 0x8F6B880/0x8F6B8D0/0x8F6B954
-own    | 0xE806000 | 0xE806370   | Unlock hidden settings |          | O6/NG: g_names .data A (0x9EC96D0..) moved out of NG's Settings-menu writes
-own    | 0xE806400 | 0xE807EF0   | Unlock hidden settings |          | O6/NG: g_names tab/text/code (0x9ECA040..0x9ECBB30) moved out of NG's Settings-menu writes
-own    | 0xE807F00 | 0xE8085E8   | Unlock hidden settings |          | O6/NG: g_names row records (0xE7C7500..) moved out of ps5-fg-ng's alloc_shared
-own    | 0xE808600 | 0xE808610   | Unlock hidden settings |          | O6/NG: VI-Radio requests (0xE7C7F20..) moved out of ps5-fg-ng's alloc_shared
-own    | 0xE808700 | 0xE808710   | Unlock hidden settings |          | runtime names-chain thunk (vipatch.c RI_NAMES_THUNK): replays the prologue or chains to the site's previous owner
-# hook site, not a row: game code at 0x2402FB0 (8 B, IP_SITE in vipatch.c) is jmp'd to 0xE802D00 by iconpick v3 (per-playlist covers); it lies outside all three zones above, so check_caves.py never checks it
+# g_names group (Unlock hidden settings) dropped in M2.2: reservations 0xE884400..0xE888710 removed
+own    | 0xE880000 | 0xE880600   | Gyro aim               |          | gyro/link.ld .text (stub + gyro), 1375 B used
+own    | 0xE880600 | 0xE880800   | Gyro aim               |          | gyro/link.ld .text2, 450 B used
+own    | 0xE880800 | 0xE880900   | Gyro aim               |          | constants (gyro/link.ld .rodata), 120 B used
+own    | 0xE880900 | 0xE880A00   | Gyro aim               |          | settings / state (gyro.c struct S, GY_S)
+own    | 0xE881000 | 0xE881100   | Color filter           |          | own presets' params (CF_HOST_BUF, 21 x 12 B)
+own    | 0xE882000 | 0xE8821A0   | Custom radio           |          | gate / quiet / randpick / notrack caves (1.9.1: 0x8F6B400..)
+own    | 0xE882200 | 0xE882230   | Custom radio           |          | next-skip cave (1.9.1: 0x8F6B744)
+own    | 0xE882300 | 0xE8823C0   | Custom radio           |          | one-shot name capture, CAP_CAVE 179 B (1.9.1: 0x8F6B600)
+own    | 0xE882400 | 0xE882440   | Custom radio           |          | "no song line" cave RI_BLANK v2 37 B + hop station ptr RI_BLANK_HOP 0xE882438 (1.9.1: 0x8F6AFE0)
+own    | 0xE882800 | 0xE882C00   | Custom radio           |          | radioinject/ri.c v2 radio inject, 937 B used (1.9.1: 0x8F6B9A0)
+own    | 0xE882C00 | 0xE882C80   | Custom radio           |          | station bitmap RIBM (1024 sound ids get our music: folder stations, live label hop; ri.c v2)
+own    | 0xE882C80 | 0xE882CA0   | Custom radio           |          | radio inject RIOW (ri.c v2 struct RO): which wave player of Custom has the music, 24 B
+own    | 0xE882D00 | 0xE882F40   | Custom radio           |          | iconpick v2 (runs/iconhold): code 0x73 B, data +0x80, 16 entries {grc, img, uitex} at +0xC0
+own    | 0xE884000 | 0xE884380   | Custom radio           |          | O13 live game state (was game bss): song text 0xC0, label A 0x80, RS 0x50, icon 0x28, blank 8, label B 0x80, name capture 0x80 at +0x300
+own    | 0xE885000 | 0xE885180   | Unlock hidden settings |          | O6: g_names names cave A (331 B) + owntab lookup (49 B), moved from text 0x8F69400/0x8F6954C
+own    | 0xE885200 | 0xE885320   | Unlock hidden settings |          | O6: g_names cave B (79 B) + text 2 (129 B) + text 3 (62 B), moved from text 0x8F6B880/0x8F6B8D0/0x8F6B954
+own    | 0xE886000 | 0xE886370   | Unlock hidden settings |          | O6/NG: g_names .data A (0x9EC96D0..) moved out of NG's Settings-menu writes
+own    | 0xE886400 | 0xE887EF0   | Unlock hidden settings |          | O6/NG: g_names tab/text/code (0x9ECA040..0x9ECBB30) moved out of NG's Settings-menu writes
+own    | 0xE887F00 | 0xE8885E8   | Unlock hidden settings |          | O6/NG: g_names row records (0xE7C7500..) moved out of ps5-fg-ng's alloc_shared
+own    | 0xE888600 | 0xE888610   | Unlock hidden settings |          | O6/NG: VI-Radio requests (0xE7C7F20..) moved out of ps5-fg-ng's alloc_shared
+own    | 0xE888700 | 0xE888710   | Unlock hidden settings |          | runtime names-chain thunk (vipatch.c RI_NAMES_THUNK): replays the prologue or chains to the site's previous owner
+# hook site, not a row: game code at 0x2402FB0 (8 B, IP_SITE in vipatch.c) is jmp'd to 0xE882D00 by iconpick v3 (per-playlist covers); it lies outside all three zones above, so check_caves.py never checks it

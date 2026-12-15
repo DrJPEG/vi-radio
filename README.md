@@ -76,8 +76,11 @@ payload and XML authors can coexist.
 
 - Windows: `src/build_standalone.ps1` (clang + lld against the PS5 payload SDK).
 - The generated headers `src/ri_cave.h`, `src/ri_iconhook.h`, `src/textfix.h`, `src/vi_radio_elf.h`
-  are rebuilt by `src/radioinject/build.sh`, `src/mk_textfix.py`,
-  `src/radio/player/build_player.ps1` and the `Makefile` - do not hand-edit them.
+  and `src/sig_table.h` are rebuilt by `src/radioinject/build.sh`, `src/mk_textfix.py`,
+  `src/radio/player/build_player.ps1`, the `Makefile` and `src/sigs/mk_sig_h.py` - do not hand-edit them.
+- Signature table: `src/sigs/PPSA38500-01.002.001.txt` (facts + live checks). Host tests:
+  `pwsh -File src/sigs/test.ps1`. Host resolution against a decrypted eboot: see
+  `docs/R0-SIGNATURE-LAYER.md`.
 - `src/check_caves.py` validates every reserved range (0 problems required).
 
 ## Credits

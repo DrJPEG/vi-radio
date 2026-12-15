@@ -17,8 +17,7 @@ from capstone import CS_ARCH_X86, CS_MODE_64, CS_OP_IMM, CS_OP_MEM, Cs
 from capstone.x86 import X86_REG_RIP
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BLOBS = [("OL",   HERE + "/vipatch.c",     r'OL_HEX\[\] = "([0-9a-f]+)"',               0x8F69380),
-         ("ICON", HERE + "/ri_iconhook.h", r'RI_ICONHOOK_HEX\[\] = "([0-9a-f]+)"',      0x8F6AE70)]
+BLOBS = [("ICON", HERE + "/ri_iconhook.h", r'RI_ICONHOOK_HEX\[\] = "([0-9a-f]+)"',      0x8F6AE70)]
 md = Cs(CS_ARCH_X86, CS_MODE_64)
 md.detail = True
 

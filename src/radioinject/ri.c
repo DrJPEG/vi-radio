@@ -26,7 +26,7 @@ typedef short s16;
 #define RING_BYTES (BLK + NFR * 4u)
 #define MAGIC 0x53415249u           /* "IRAS": the payload wrote the state (stock VI-Patch uses "IRAD") */
 
-struct RS {                         /* own block 0xE804140 (RVA), 0x50 bytes */
+struct RS {                         /* own block 0xE884140 (RVA), 0x50 bytes */
     u64 mallocfn;                   /* +0x00 payload: game's malloc */
     u64 ring;                       /* +0x08 cave: block (BLK) + NFR frames (int16 stereo) */
     u32 wpos;                       /* +0x10 player: frames written */
@@ -48,8 +48,8 @@ extern struct RS RIST __attribute__((visibility("hidden")));
 extern u64 AUDG __attribute__((visibility("hidden")));     /* [0xE7BB860] audio globals, +0x1548 = mixer tick */
 extern u64 OUTG __attribute__((visibility("hidden")));     /* [0xDD42B98] +0x28 = mixer channel buffers */
 extern u8 GENF(void *wp) __attribute__((visibility("hidden")));
-extern const volatile u8 RIBM[] __attribute__((visibility("hidden")));   /* own 0xE802C00: 1024-bit map of extra station sound ids (payload) */
-struct RO {                         /* own 0xE802C80 (zero at game start): which wave player of RS.target has the music */
+extern const volatile u8 RIBM[] __attribute__((visibility("hidden")));   /* own 0xE882C00: 1024-bit map of extra station sound ids (payload) */
+struct RO {                         /* own 0xE882C80 (zero at game start): which wave player of RS.target has the music */
     u32 key;                        /* low half of its address, 0 = none */
     u32 seen;                       /* mixer tick it last rendered in */
     u32 cand, since;                /* another player of the station (the new song) and the tick it was first seen */

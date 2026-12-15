@@ -8,6 +8,7 @@ Thumbs.db
 
 # local scratch / backups (not part of the project)
 _snapshot-*/
+_sigwork/
 *.ours
 *.bak
 .opencode/

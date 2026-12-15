@@ -1,0 +1,5 @@
+b = open('ri.bin', 'rb').read()
+h = b.hex()
+s = '/* radio inject cave v2 (radioinject/ri.c, build.sh): %d B at RVA 0xE882800 (own memory block); station bitmap 0xE882C00 */\n#define RI_CAVE_LEN %d\nstatic const char RI_CAVE_HEX[] = "%s";\n' % (len(b), len(b), h)
+open('../ri_cave.h', 'w').write(s)
+print('Done:', len(b), 'bytes')
