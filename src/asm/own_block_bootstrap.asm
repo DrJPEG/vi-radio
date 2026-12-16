@@ -47,7 +47,7 @@ entry:
     ; Load arguments for mmap from our data block
     lea     rdi, [rel blk]        ; addr (blk)
     mov     esi, 0x40000          ; len (SZ)
-    mov     edx, 7                ; prot = RWX (PROT_READ|PROT_WRITE|PROT_EXEC)
+    mov     edx, 3                ; prot = RW (PROT_READ|PROT_WRITE); RWX set by payload after map
     mov     ecx, MMAP_FLAGS       ; flags = 0x5012
     or      r8, -1                ; fd = -1
     xor     r9d, r9d              ; offset = 0

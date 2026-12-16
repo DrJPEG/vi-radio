@@ -44,12 +44,12 @@ static int bm_write_bootstrap(uint64_t window, uint64_t blk, uint64_t mmap_fn, u
 
     /* Verify the bootstrap fits (must be <= 256 B and 0x100-clean). */
     if (BM_BOOTSTRAP_LEN > BM_WINDOW_SZ) {
-        lg("Block mapper: bootstrap %u B exceeds window %u B", BM_BOOTSTRAP_LEN, BM_WINDOW_SZ);
+        blg("Block mapper: bootstrap %u B exceeds window %u B", BM_BOOTSTRAP_LEN, BM_WINDOW_SZ);
         return -1;
     }
 
     if (phys_rw(window, buf, BM_WINDOW_SZ, 1)) {
-        lg("Block mapper: failed to write bootstrap window at %llx", (unsigned long long)window);
+        blg("Block mapper: failed to write bootstrap window at %llx", (unsigned long long)window);
         return -1;
     }
     return 0;
@@ -86,7 +86,7 @@ static int bm_do_slot_swap(struct BlockSpec *spec, uint64_t window, uint64_t vt_
 
     /* One live swap: write our bootstrap entry. */
     if (phys_rw(vt_addr, &bootstrap_entry, 8, 1)) {
-        lg("Block mapper: failed to write vtable slot 0 at %llx", (unsigned long long)vt_addr);
+        blg("Block mapper: failed to write vtable slot 0 at %llx", (unsigned long long)vt_addr);
         return -1;
     }
 
@@ -95,7 +95,7 @@ static int bm_do_slot_swap(struct BlockSpec *spec, uint64_t window, uint64_t vt_
         clock_gettime(CLOCK_MONOTONIC, &ts);
         int64_t now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
         if (now - t0 > 5000) {
-            lg("Block mapper: timeout waiting for bootstrap (flag=%u)", flag);
+            blg("Block mapper: timeout waiting for bootstrap (flag=%u)", flag);
             /* Restore slot on timeout. */
             phys_rw(vt_addr, &old_entry, 8, 1);
             return -1;
@@ -134,7 +134,7 @@ static int bm_resolve_kfuncs(struct BlockSpec *spec) {
     }
 
     if (!spec->mmap_fn || !spec->mprotect_fn || !spec->error_fn) {
-        lg("Block mapper: failed to resolve libkernel mmap/mprotect/__error");
+        blg("Block mapper: failed to resolve libkernel mmap/mprotect/__error");
         return -1;
     }
 
@@ -144,12 +144,22 @@ static int bm_resolve_kfuncs(struct BlockSpec *spec) {
         uint64_t got_mprotect = 0, got_error = 0;
         if (!phys_rw(spec->got_mprotect, &got_mprotect, 8, 0) &&
             !phys_rw(spec->got_error, &got_error, 8, 0)) {
-            if (got_mprotect != spec->mprotect_fn || got_error != spec->error_fn) {
-                lg("Block mapper: GOT cross-check failed (mprotect %llx vs %llx, __error %llx vs %llx)",
-                   (unsigned long long)got_mprotect, (unsigned long long)spec->mprotect_fn,
-                   (unsigned long long)got_error, (unsigned long long)spec->error_fn);
-                return -1;
+            /* Log all values for diagnostics. */
+            blg("Block mapper: GOT cross-check (mprotect dlsym=%llx got=%llx, __error dlsym=%llx got=%llx, mmap dlsym=%llx)",
+               (unsigned long long)spec->mprotect_fn, (unsigned long long)got_mprotect,
+               (unsigned long long)spec->error_fn, (unsigned long long)got_error,
+               (unsigned long long)spec->mmap_fn);
+
+            /* Trust the GOT for mprotect and __error (authoritative). */
+            if (got_mprotect != spec->mprotect_fn) {
+                blg("Block mapper: mprotect dlsym/GOT mismatch, using GOT value %llx", (unsigned long long)got_mprotect);
+                spec->mprotect_fn = got_mprotect;
             }
+            if (got_error != spec->error_fn) {
+                blg("Block mapper: __error dlsym/GOT mismatch, using GOT value %llx", (unsigned long long)got_error);
+                spec->error_fn = got_error;
+            }
+            /* __error match is our handle-sanity assertion; if it mismatches we still proceed with GOT value. */
         }
     }
     return 0;
@@ -158,7 +168,7 @@ static int bm_resolve_kfuncs(struct BlockSpec *spec) {
 /* Initialise BlockSpec with candidate slots and bootstrap windows. */
 int bm_init_spec(struct BlockSpec *spec, pid_t pid, uint64_t base) {
     if (base == 0) {
-        lg("Block mapper: base is zero (hard error)");
+        blg("Block mapper: base is zero (hard error)");
         return -1;
     }
     memset(spec, 0, sizeof(*spec));
@@ -222,10 +232,13 @@ int bm_is_ours(uint64_t blk) {
 /* Map at a specific slot base (reuse existing block). */
 int bm_map_at(struct BlockSpec *spec, uint64_t blk, uint64_t *out_blk) {
     if (!bm_is_ours(blk)) {
-        lg("Block mapper: block at %llx is not ours (tag mismatch)", (unsigned long long)blk);
+        blg("Block mapper: block at %llx is not ours (tag mismatch)", (unsigned long long)blk);
         return -1;
     }
-    lg("Block mapper: reusing existing block at %llx", (unsigned long long)blk);
+    blg("Block mapper: reusing existing block at %llx", (unsigned long long)blk);
+    /* Ensure block is RWX for our caves. */
+    int mpr = kernel_mprotect(spec->pid, (intptr_t)blk, BM_SLOT_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
+    blg("Block mapper: block %llx set RWX rc=%d", (unsigned long long)blk, mpr);
     *out_blk = blk;
     return 0;
 }
@@ -239,26 +252,26 @@ int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
 
     /* Use the base stored in the spec (set by bm_init_spec). */
     if (spec->base == 0) {
-        lg("Block mapper: spec base is zero (hard error)");
+        blg("Block mapper: spec base is zero (hard error)");
         return -1;
     }
     vt_abs = spec->base + vt_rva;
 
     /* Read original vtable slot 0. */
     if (phys_rw(vt_abs, &old_entry, 8, 0)) {
-        lg("Block mapper: failed to read vtable slot 0 at %llx", (unsigned long long)vt_abs);
+        blg("Block mapper: failed to read vtable slot 0 at %llx", (unsigned long long)vt_abs);
         return -1;
     }
-    lg("Block mapper: original vtable slot 0 = %llx", (unsigned long long)old_entry);
+    blg("Block mapper: original vtable slot 0 = %llx", (unsigned long long)old_entry);
 
     /* Try each slot base. */
     for (int si = 0; si < spec->nslots; si++) {
         uint64_t blk = spec->slots[si];
-        lg("Block mapper: trying slot %d at %llx", si, (unsigned long long)blk);
+        blg("Block mapper: trying slot %d at %llx", si, (unsigned long long)blk);
 
         /* Check if already ours. */
         if (bm_is_ours(blk)) {
-            lg("Block mapper: slot %d already ours at %llx", si, (unsigned long long)blk);
+            blg("Block mapper: slot %d already ours at %llx", si, (unsigned long long)blk);
             *out_blk = blk;
             return 0;
         }
@@ -279,30 +292,30 @@ int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
 
             /* Check if window is free (all zeros). */
             if (!bm_window_free(window)) {
-                lg("Block mapper: window %llx not free (non-zero)", (unsigned long long)window);
+                blg("Block mapper: window %llx not free (non-zero)", (unsigned long long)window);
                 if (gap->shared) spec->shared_seen_taken = 1;
                 continue;
             }
 
-            lg("Block mapper: using bootstrap window %llx (shared=%d)", (unsigned long long)window, gap->shared);
+            blg("Block mapper: using bootstrap window %llx (shared=%d)", (unsigned long long)window, gap->shared);
 
             /* Make window RWX (mprotect via kernel). */
             if (kernel_mprotect(spec->pid, (intptr_t)window, BM_WINDOW_SZ, PROT_READ | PROT_WRITE | PROT_EXEC)) {
-                lg("Block mapper: mprotect RWX failed on window %llx", (unsigned long long)window);
+                blg("Block mapper: mprotect RWX failed on window %llx", (unsigned long long)window);
                 if (gap->shared) spec->shared_seen_taken = 1;
                 continue;
             }
 
             /* Write bootstrap image + data. */
             if (bm_write_bootstrap(window, blk, spec->mmap_fn, spec->error_fn, old_entry)) {
-                lg("Block mapper: failed to write bootstrap at %llx", (unsigned long long)window);
+                blg("Block mapper: failed to write bootstrap at %llx", (unsigned long long)window);
                 if (gap->shared) spec->shared_seen_taken = 1;
                 continue;
             }
 
             /* Do the live slot-0 swap and wait. */
             if (bm_do_slot_swap(spec, window, vt_abs, old_entry)) {
-                lg("Block mapper: slot swap failed for window %llx", (unsigned long long)window);
+                blg("Block mapper: slot swap failed for window %llx", (unsigned long long)window);
                 bm_cleanup_window(window);
                 if (gap->shared) spec->shared_seen_taken = 1;
                 continue;
@@ -312,19 +325,19 @@ int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
             uint64_t result = 0;
             uint32_t err = 0;
             if (bm_read_result(window, &result, &err)) {
-                lg("Block mapper: failed to read result from window %llx", (unsigned long long)window);
+                blg("Block mapper: failed to read result from window %llx", (unsigned long long)window);
                 bm_cleanup_window(window);
                 if (gap->shared) spec->shared_seen_taken = 1;
                 continue;
             }
 
-            lg("Block mapper: bootstrap done, mmap result = %llx, errno = %u", (unsigned long long)result, err);
+            blg("Block mapper: bootstrap done, mmap result = %llx, errno = %u", (unsigned long long)result, err);
 
             /* Clean up window. */
             bm_cleanup_window(window);
 
             if (result != blk) {
-                lg("Block mapper: mmap gave %llx, wanted %llx (MAP_EXCL refused)", (unsigned long long)result, (unsigned long long)blk);
+                blg("Block mapper: mmap gave %llx, wanted %llx (MAP_EXCL refused)", (unsigned long long)result, (unsigned long long)blk);
                 if (gap->shared) spec->shared_seen_taken = 1;
                 continue; /* try next slot */
             }
@@ -334,7 +347,7 @@ int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
             memcpy(tag, BM_TAG, 8);
             memcpy(tag + 8, &blk, 8);
             if (phys_rw(blk + BM_TAG_OFF, tag, 16, 1)) {
-                lg("Block mapper: failed to write tag at block %llx", (unsigned long long)blk);
+                blg("Block mapper: failed to write tag at block %llx", (unsigned long long)blk);
             }
 
             /* Touch every page so phys_rw finds them (like own_ensure). */
@@ -345,8 +358,12 @@ int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
                 wr |= kernel_proc_copyin(spec->pid, page, (intptr_t)(blk + o), sizeof page);
             }
             if (wr) {
-                lg("Block mapper: page touch failed for block %llx", (unsigned long long)blk);
+                blg("Block mapper: page touch failed for block %llx", (unsigned long long)blk);
             }
+
+            /* Set block RWX so our caves can execute (bootstrap mapped RW only). */
+            int mpr = kernel_mprotect(spec->pid, (intptr_t)blk, BM_SLOT_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
+            blg("Block mapper: block %llx set RWX rc=%d", (unsigned long long)blk, mpr);
 
             *out_blk = blk;
             return 0;
@@ -360,7 +377,7 @@ int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
 
             if (!bm_window_free(window)) continue;
 
-            lg("Block mapper: retrying deferred shared window %llx", (unsigned long long)window);
+            blg("Block mapper: retrying deferred shared window %llx", (unsigned long long)window);
 
             if (kernel_mprotect(spec->pid, (intptr_t)window, BM_WINDOW_SZ, PROT_READ | PROT_WRITE | PROT_EXEC)) continue;
             if (bm_write_bootstrap(window, blk, spec->mmap_fn, spec->error_fn, old_entry)) continue;
@@ -383,11 +400,15 @@ int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
             int wr = 0;
             for (uint64_t o = 0; o < BM_SLOT_SZ; o += sizeof page) wr |= kernel_proc_copyin(spec->pid, page, (intptr_t)(blk + o), sizeof page);
 
+            /* Set block RWX so our caves can execute (bootstrap mapped RW only). */
+            int mpr = kernel_mprotect(spec->pid, (intptr_t)blk, BM_SLOT_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
+            blg("Block mapper: block %llx set RWX rc=%d", (unsigned long long)blk, mpr);
+
             *out_blk = blk;
             return 0;
         }
     }
 
-    lg("Block mapper: all slots and windows exhausted");
+    blg("Block mapper: all slots and windows exhausted");
     return -1;
 }

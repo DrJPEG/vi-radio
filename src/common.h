@@ -11,3 +11,7 @@ int phys_rw(uint64_t va, void *buf, size_t len, int wr);  /* read (wr=0) or writ
 
 /* Logging */
 void lg(const char *fmt, ...);            /* writes to g_log and klog */
+
+/* Block mapper dedicated log: appends to /data/vi-radio/block.log */
+void blocklog_open(void);                 /* creates/truncates block.log */
+void blg(const char *fmt, ...);           /* writes to block.log + fflush */

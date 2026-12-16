@@ -10,6 +10,7 @@
 
 static uint64_t g_dmap, g_cr3;
 static FILE *g_log = NULL;
+static FILE *g_blklog = NULL;
 
 int phys_rw_init(pid_t pid) {
     intptr_t proc = kernel_get_proc(pid);
@@ -64,4 +65,26 @@ void lg(const char *fmt, ...) {
 
 void common_set_log(FILE *log) {
     g_log = log;
+}
+
+void blocklog_open(void) {
+    if (g_blklog) {
+        fclose(g_blklog);
+    }
+    g_blklog = fopen("/data/vi-radio/block.log", "w");
+    if (g_blklog) {
+        fprintf(g_blklog, "=== VI-Radio Block Mapper Log ===\n");
+        fflush(g_blklog);
+    }
+}
+
+void blg(const char *fmt, ...) {
+    if (!g_blklog) return;
+    char b[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    fprintf(g_blklog, "%s\n", b);
+    fflush(g_blklog);
 }

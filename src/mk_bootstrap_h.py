@@ -34,7 +34,7 @@ OUT_H = os.path.join(HERE, "own_bootstrap.h")
 #   and rsp, -16
 #   lea rdi, [rel blk]
 #   mov esi, 0x40000
-#   mov edx, 7
+#   mov edx, 3                ; prot = RW; RWX set by payload after map
 #   mov ecx, 0x5012
 #   or r8, -1
 #   xor r9d, r9d
@@ -107,7 +107,7 @@ _start:
 
     lea rdi, [rip + blk]
     mov esi, 0x40000
-    mov edx, 7
+    mov edx, 3
     mov ecx, 0x5012
     or r8, -1
     xor r9d, r9d

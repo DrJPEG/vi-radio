@@ -51,6 +51,13 @@
 #include "sig_table.h"
 #include "text_store.h"
 
+/* Block mapper log (from common.c) */
+void blocklog_open(void);
+void blg(const char *fmt, ...);
+
+/* From common.c: initialise common.c's phys_rw for the block mapper */
+int phys_rw_init(pid_t pid);
+
 /* Standalone Custom Radio build: the in-game menu machinery is dormant until Phase 8. */
 #ifndef RADIO_MENU
 #define RADIO_MENU 0
@@ -481,6 +488,16 @@ static int g_own_pending;                     /* 1 = not made yet: own_tick wait
 static int own_ensure(pid_t pid, uint64_t base) {
     if (!g_tc_done) tc_ensure(base);   /* place the text caves even when the block survives from an earlier send */
 
+    /* phys_rw sanity check: read the wave vtable slot 0 (base + 0xA395598) */
+    {
+        uint8_t vt_check[8];
+        int vt_rc = phys_rw(base + 0xA395598u, vt_check, 8, 0);
+        if (vt_rc == 0)
+            blg("own_ensure: phys_rw sanity at base+0xA395598 rc=0");
+        else
+            blg("own_ensure: phys_rw sanity at base+0xA395598 rc=%d (FAIL)", vt_rc);
+    }
+
     uint64_t blk = base + OWN_RVA;
     g_own = 0;
 
@@ -492,7 +509,7 @@ static int own_ensure(pid_t pid, uint64_t base) {
         memcpy(&tagged_blk, tag + 8, 8);
         if (tagged_blk == blk) {
             int mp = kernel_mprotect(pid, (intptr_t)blk, OWN_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
-            lg("Own block: already in the game at %llx (mprotect %d)", (unsigned long long)blk, mp);
+            blg("Own block: already in the game at %llx (mprotect %d)", (unsigned long long)blk, mp);
             return g_own = 1;
         }
     }
@@ -501,18 +518,18 @@ static int own_ensure(pid_t pid, uint64_t base) {
     #include "block_mapper.h"
     struct BlockSpec spec;
     if (bm_init_spec(&spec, pid, base)) {
-        lg("Own block: bm_init_spec failed");
+        blg("Own block: bm_init_spec failed");
         return 0;
     }
     /* Override first slot to our desired base (absolute: base + OWN_RVA). */
     spec.slots[0] = base + OWN_RVA;
     uint64_t mapped_blk = 0;
     if (bm_map(&spec, &mapped_blk)) {
-        lg("Own block: bm_map failed");
+        blg("Own block: bm_map failed");
         return 0;
     }
     if (mapped_blk != blk) {
-        lg("Own block: mapped at %llx, expected %llx", (unsigned long long)mapped_blk, (unsigned long long)blk);
+        blg("Own block: mapped at %llx, expected %llx", (unsigned long long)mapped_blk, (unsigned long long)blk);
         return 0;
     }
 
@@ -523,7 +540,7 @@ static int own_ensure(pid_t pid, uint64_t base) {
     for (uint64_t o = 0; o < OWN_SZ; o += sizeof page) wr |= kernel_proc_copyin(pid, page, (intptr_t)(blk + o), sizeof page);
     uint32_t chk = 1;
     int pr = phys_rw(blk + OWN_SZ - 4, &chk, 4, 0);
-    lg("Own block: %llx..%llx (RVA %x), touch %d, phys_rw %d", (unsigned long long)blk,
+    blg("Own block: %llx..%llx (RVA %x), touch %d, phys_rw %d", (unsigned long long)blk,
        (unsigned long long)(blk + OWN_SZ), OWN_RVA, wr, pr);
     if (wr || pr || chk) return 0;
 
@@ -922,6 +939,7 @@ static void hz_install(pid_t pid) {
     for (int t = 0; t < 600; t++) {
         if (!base) base = eboot_base(pid);
         if (base && !g_cr3) g_cr3 = proc_cr3(pid);
+        if (g_cr3) { int pri = phys_rw_init(pid); blg("hz_install: phys_rw_init rc=%d", pri); lg("hz_install: phys_rw_init rc=%d", pri); }
         if (base && g_cr3 && !kernel_dynlib_handle(pid, "libSceVideoOut.sprx", &h) && h) {
             op = kernel_dynlib_dlsym(pid, h, "sceVideoOutOpen");
             isp = kernel_dynlib_dlsym(pid, h, "sceVideoOutIsOutputSupported");
@@ -2897,6 +2915,7 @@ static uint64_t patch_game(pid_t pid, int n) {
     uint64_t base = 0;
     for (int i = 0; i < 4000 && !(base = eboot_base(pid)); i++) usleep(5000);
     for (int i = 0; i < 1000 && !(g_cr3 = proc_cr3(pid)); i++) usleep(10000);
+    if (g_cr3) { int pri = phys_rw_init(pid); blg("patch_game: phys_rw_init rc=%d", pri); lg("patch_game: phys_rw_init rc=%d", pri); }
     lg("GTA pid %d base 0x%llx cr3 %llx", pid, (unsigned long long)base, (unsigned long long)g_cr3);
     if (!base || !g_cr3) { notify("could not reach the game"); return 0; }
     /* own memory block: made later by own_tick, always (Gyro aim can be switched on live from its row, Color filter's
@@ -2997,6 +3016,7 @@ int main(void) {
     mkdir(LOGDIR_, 0777);
     mkdir(DIR_ "/sigs", 0777);   /* R0: optional live table override */
     g_log = fopen(LOGDIR_ "/radio.log", "w");
+    blocklog_open();
     lg("VI-Patch Payload v%s fw %08x", VERSION, kernel_get_fw_version());
 
     int ng = sizeof GROUPS / sizeof GROUPS[0];
