@@ -24,10 +24,11 @@ OUT_H = os.path.join(HERE, "own_bootstrap.h")
 
 # x86-64 machine code for:
 # entry:
-#   mov eax, 1
+#   xor eax, eax
 #   mov ecx, 1
 #   lock cmpxchg [rel flag], ecx
-#   jne .already_running
+#   jne already_running
+#
 #   push rax; push rcx; push rdx; push rsi; push rdi; push r8; push r9; push r10; push r11; push rbp
 #   mov rbp, rsp
 #   and rsp, -16
@@ -38,9 +39,15 @@ OUT_H = os.path.join(HERE, "own_bootstrap.h")
 #   or r8, -1
 #   xor r9d, r9d
 #   call [rel fn_mmap]
-#   mov [rel result], rax
-#   call [rel fn_error]
+#   push rax                ; save mmap result
+#   call [rel fn_error]     ; rax = &errno
+#   mov eax, [rax]          ; eax = *errno
 #   mov [rel err], eax
+#   pop rax                 ; restore mmap result
+#   mov [rel result], rax
+#
+#   test rax, rax
+#   js .touch_done
 #   mov rdx, 0
 # .touch_loop:
 #   cmp rdx, 0x40000
@@ -50,22 +57,23 @@ OUT_H = os.path.join(HERE, "own_bootstrap.h")
 #   jmp .touch_loop
 # .touch_done:
 #   mov dword [rel flag], 2
+#
 #   mov rsp, rbp
 #   pop r11; pop r10; pop r9; pop r8; pop rdi; pop rsi; pop rdx; pop rcx; pop rax
-# .already_running:
+# already_running:
 #   jmp [rel old]
-
-BOOTSTRAP_CODE = bytes([
-    # mov eax, 1
-    0xb8, 0x01, 0x00, 0x00, 0x00,
-    # mov ecx, 1
-    0xb9, 0x01, 0x00, 0x00, 0x00,
-    # lock cmpxchg [rel flag], ecx  (flag at +0xC0 from rip)
-    0xf0, 0x0f, 0xb1, 0x0d, 0xb7, 0xff, 0xff, 0xff,  # rel32 = 0xC0 - (0xA + 4) = 0xC0 - 0xE = 0xB2? Let me recalc.
-    # Actually: instruction at offset 0xA (10 bytes), rip = 0xA + 7 = 0x11 after instruction.
-    # Target flag at 0xC0. rel32 = 0xC0 - 0x11 = 0xAF.
-    # Let me re-encode properly below.
-])
+#
+#   .org 0xC0
+# flag:   .long 0
+# err:    .long 0
+# result: .quad 0
+# old:    .quad 0
+# fn_mmap:.quad 0
+# fn_error:.quad 0
+# blk:    .quad 0
+# size:   .quad 0x40000
+#
+#   .fill 256 - (. - _start), 1, 0
 
 # Let me just write a proper assembler in Python using keystone or hand-encode carefully.
 # Actually, for a 256-byte blob, the simplest is to use the existing approach:
@@ -79,7 +87,7 @@ ASM_SOURCE = r"""
 .code64
 .global _start
 _start:
-    mov eax, 1
+    xor eax, eax
     mov ecx, 1
     lock cmpxchg DWORD PTR [rip + flag], ecx
     jne already_running
@@ -104,11 +112,16 @@ _start:
     or r8, -1
     xor r9d, r9d
     call QWORD PTR [rip + fn_mmap]
+
+    push rax
+    call QWORD PTR [rip + fn_error]
+    mov eax, DWORD PTR [rax]
+    mov DWORD PTR [rip + err], eax
+    pop rax
     mov QWORD PTR [rip + result], rax
 
-    call QWORD PTR [rip + fn_error]
-    mov DWORD PTR [rip + err], eax
-
+    test rax, rax
+    js touch_done
     xor rdx, rdx
 touch_loop:
     cmp rdx, 0x40000
@@ -134,7 +147,7 @@ touch_done:
 already_running:
     jmp QWORD PTR [rip + old]
 
-    .align 8
+    .org 0xC0
 flag:   .long 0
 err:    .long 0
 result: .quad 0

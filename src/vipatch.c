@@ -504,8 +504,8 @@ static int own_ensure(pid_t pid, uint64_t base) {
         lg("Own block: bm_init_spec failed");
         return 0;
     }
-    /* Override first slot to our desired base (0xE880000). */
-    spec.slots[0] = OWN_RVA;
+    /* Override first slot to our desired base (absolute: base + OWN_RVA). */
+    spec.slots[0] = base + OWN_RVA;
     uint64_t mapped_blk = 0;
     if (bm_map(&spec, &mapped_blk)) {
         lg("Own block: bm_map failed");
@@ -1491,8 +1491,7 @@ static void rc_ui_entry(uint64_t obj, uint32_t tpl_hash) {
 /* Name (RADIO-SYSTEM.md sec. 11-13, live-proven capture): the wheel only works with real game text objects. After the
    UI entry write, a one-shot capture cave (runs\radiosys\capture2.asm, 179 B at CAP_CAVE) is chained in front of the
    payload names cave: site 0x1F6B340 e93b050007909090 -> e9bb020007909090. When the wheel asks key 0xFD094486, the cave
-   /* capture machinery removed (M2.2) */
-   v2: the cave itself writes "Custom\0" into that object's string right away (same checks: vtable VA 0xA7B7D20, >= 7
+   (capture machinery removed M2.2) v2: the cave itself writes "Custom\0" into that object's string right away (same checks: vtable VA 0xA7B7D20, >= 7
    chars; counter 0xE7C718C), so the first wheel view already reads "Custom". rc_fast (250 ms) then re-checks (or writes
    it if the cave did not) and puts the site back to the payload names jump. Other keys go to the names cave as before. */
 /* after "Custom station added" in custom.log: D1 + D5 */

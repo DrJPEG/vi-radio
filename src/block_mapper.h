@@ -67,6 +67,7 @@ struct bm_gap {
 
 /* Block specification: candidate slots + bootstrap windows + verification data. */
 struct BlockSpec {
+    uint64_t base;                 /* eboot base (0x400000 for 01.002.001) */
     uint64_t slots[BM_NUM_SLOTS];
     int      nslots;
 
@@ -75,7 +76,7 @@ struct BlockSpec {
     int      ngaps;
     int      shared_seen_taken;    /* set when a shared window is found non-zero */
 
-    /* Audited-image gate for RELRO windows. */
+    /* Audited-image gate for RELRO windows (absolute addresses). */
     uint64_t bss_end;
     uint64_t got_mprotect;
     uint64_t got_error;

@@ -140,7 +140,7 @@ static int bm_resolve_kfuncs(struct BlockSpec *spec) {
 
     /* GOT cross-check: verify the game's own GOT entries match our resolved addresses.
      * Only enabled for the audited image (bss_end + GOT mprotect/error match). */
-    if (spec->bss_end == BM_BSS_END) {
+    if (spec->bss_end == spec->base + BM_BSS_END) {
         uint64_t got_mprotect = 0, got_error = 0;
         if (!phys_rw(spec->got_mprotect, &got_mprotect, 8, 0) &&
             !phys_rw(spec->got_error, &got_error, 8, 0)) {
@@ -157,25 +157,31 @@ static int bm_resolve_kfuncs(struct BlockSpec *spec) {
 
 /* Initialise BlockSpec with candidate slots and bootstrap windows. */
 int bm_init_spec(struct BlockSpec *spec, pid_t pid, uint64_t base) {
-    (void)base;
+    if (base == 0) {
+        lg("Block mapper: base is zero (hard error)");
+        return -1;
+    }
     memset(spec, 0, sizeof(*spec));
+    spec->base = base;
     spec->pid = pid;
-    spec->bss_end = BM_BSS_END;
-    spec->got_mprotect = BM_GOT_MPROTECT;
-    spec->got_error = BM_GOT_ERROR;
 
-    /* Candidate slot bases (Radio 305 style). */
-    spec->slots[0] = BM_BASE_0;
-    spec->slots[1] = BM_BASE_1;
-    spec->slots[2] = BM_BASE_2;
-    spec->slots[3] = BM_BASE_3;
+    /* Candidate slot bases (Radio 305 style) - convert to absolute. */
+    spec->slots[0] = base + BM_BASE_0;
+    spec->slots[1] = base + BM_BASE_1;
+    spec->slots[2] = base + BM_BASE_2;
+    spec->slots[3] = base + BM_BASE_3;
     spec->nslots = BM_NUM_SLOTS;
+
+    /* Audited-image gate values - convert to absolute. */
+    spec->bss_end = base + BM_BSS_END;
+    spec->got_mprotect = base + BM_GOT_MPROTECT;
+    spec->got_error = base + BM_GOT_ERROR;
 
     /* Resolve kernel functions + GOT cross-check. */
     if (bm_resolve_kfuncs(spec)) return -1;
 
-    /* Build bootstrap window candidates. */
-    uint64_t bss_align = (BM_BSS_END + 0xFF) & ~0xFFull; /* alignUp(bssEnd, 0x100) = 0xE7C5500 */
+    /* Build bootstrap window candidates (absolute addresses). */
+    uint64_t bss_align = (spec->bss_end + 0xFF) & ~0xFFull; /* alignUp(bssEnd, 0x100) */
 
     /* 6 shared bss-tail windows (offsets from bss_align). */
     static const uint32_t shared_offsets[6] = { 0x800, 0x600, 0xA00, 0x300, 0x1B00, 0x1D00 };
@@ -190,9 +196,9 @@ int bm_init_spec(struct BlockSpec *spec, pid_t pid, uint64_t base) {
         0xA3EDC40, 0xA3EDE80, 0xA3EE450, 0xA3EE5C0,
         0xA3EEC00, 0xA3EEEC0, 0xA3EF240, 0xA3EE040
     };
-    if (spec->bss_end == BM_BSS_END) {
+    if (spec->bss_end == base + BM_BSS_END) {
         for (int i = 0; i < 8; i++) {
-            spec->gaps[spec->ngaps].addr = relro_windows[i];
+            spec->gaps[spec->ngaps].addr = base + relro_windows[i];
             spec->gaps[spec->ngaps].shared = 0; /* RELRO = not shared */
             spec->ngaps++;
         }
@@ -227,30 +233,16 @@ int bm_map_at(struct BlockSpec *spec, uint64_t blk, uint64_t *out_blk) {
 /* Main mapping function: try each slot, find a free bootstrap window, execute bootstrap. */
 int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
     /* Wave player vtable address (RI_VT from vipatch.c) - slot 0 entry point. */
-    const uint64_t vt_addr = 0xA395598u; /* RVA, will add base at runtime */
+    const uint64_t vt_rva = 0xA395598u;
     uint64_t vt_abs = 0;
     uint64_t old_entry = 0;
 
-    /* We need the game's eboot base to make vt_addr absolute. The caller (vipatch.c)
-     * has g_base. For now, assume the spec is initialised after g_base is known,
-     * and we pass the absolute vt address via a field. But the design says to
-     * reuse vipatch.c helpers. Let's add a field for the absolute vt address. */
-    /* Actually, the bootstrap needs the absolute vt address for the slot swap.
-     * We'll resolve it here using the game's base (spec->pid + kernel_dynlib). */
-
-    /* For the slot swap we need the absolute vtable address. The vtable RVA is 0xA395598.
-     * We need the eboot base. We can get it from kernel_dynlib_mapbase_addr. */
-    uint32_t h = 0;
-    uint64_t eboot_base = 0;
-    if (!kernel_dynlib_handle(spec->pid, "eboot.bin", &h) && h) {
-        intptr_t b = kernel_dynlib_mapbase_addr(spec->pid, h);
-        if (b > 0) eboot_base = (uint64_t)b;
-    }
-    if (!eboot_base) {
-        lg("Block mapper: could not get eboot base");
+    /* Use the base stored in the spec (set by bm_init_spec). */
+    if (spec->base == 0) {
+        lg("Block mapper: spec base is zero (hard error)");
         return -1;
     }
-    vt_abs = eboot_base + 0xA395598u;
+    vt_abs = spec->base + vt_rva;
 
     /* Read original vtable slot 0. */
     if (phys_rw(vt_abs, &old_entry, 8, 0)) {
