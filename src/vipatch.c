@@ -378,18 +378,12 @@ static int fov_read(int *tp, int *fp) {
 static int g_cave, g_game, g_mem_t, g_mem_p;   /* g_mem = last value written to the game (0 = none) */
 static pid_t g_pid; static uint64_t g_base;
 
-/* Find the station name text object via text_store (key 0xFD094486).
-   Returns the object pointer, or 0 if not found / vtable guard fails. */
-static uint64_t ri_find_name_object(void) {
-    if (!g_base) return 0;
-    ts_ctx ctx = { .read = ri_ts_read, .ctx = NULL, .base = g_base };
-    uint64_t obj = ts_find_text_object(&ctx, 0xFD094486u);
-    if (!obj || !ts_object_ok(&ctx, obj)) {
-        if (obj) lg("Radio inject: text_store found object %llx but vtable guard failed", (unsigned long long)obj);
-        return 0;
-    }
-    return obj;
-}
+/* TEMPORARY diagnostic sink: text_store ts_diag: lines go into lg(). */
+static void ri_ts_diag(const char *line) { lg("%s", line); }
+
+/* ri_find_name_object() now lives next to ri_label(): the fixed object VA (RI_LBL_OBJ) and
+   rc_rd() are defined there. It returns the known-good fixed VA directly (v0.2.0-beta path),
+   so the text_store walk (ri_ts_read / ts_debug_lookup) is never called on this fast path. */
 
 static int fov_write(int t, int p) {               /* two u32 writes + read back; 0 = ok */
     uint32_t vt = (uint32_t)t, vp = (uint32_t)p, ct = 0, cp = 0;
@@ -1898,6 +1892,16 @@ static void ri_install(void) {
     for (int i = 0; i < 3 && !m; i++) if (!kernel_dynlib_handle(g_pid, libs[i], &h) && h) { m = kernel_dynlib_dlsym(g_pid, h, "malloc"); lib = libs[i]; }
     if (!m) { lg("Radio inject: malloc not found in the game: off"); g_ri = -1; return; }
     g_ri_malloc = (uint64_t)m;
+    /* If we already know the unlocked station (g_ri_st), read its sound ID now so the
+       injection cave's RS.target is correct from the first tick, not 0xFFFF. */
+    if (g_ri_st) {
+        uint16_t id = 0xFFFF;
+        if (!rc_rd(g_ri_st + 8, &id, 2) && id != 0xFFFF) {
+            g_ri_target = id;
+            lg("Radio inject: target = Custom (station %llx) sound id %u (pre-set in ri_install)",
+               (unsigned long long)g_ri_st, id);
+        }
+    }
     uint64_t slot = 0, cave_va = g_base + RI_CAVE;
     if (phys_rw(g_base + RI_VT, &slot, 8, 0) || (slot != g_base + RI_GENF && slot != cave_va)) {
         /* Two radio payloads must never drive the same ring. Whoever owns the wave-player slot first
@@ -1938,7 +1942,7 @@ static void ri_install(void) {
 static const uint8_t RI_BLANK_CODE[37] = { 0x48, 0x8b, 0x05, 0xb1, 0x1d, 0x00, 0x00, 0x48, 0x39, 0xc7, 0x74, 0x11, 0x48, 0x8b, 0x05,
                                            0x25, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x08, 0x48, 0x39, 0xc7, 0x75, 0x03, 0x31,
                                            0xc0, 0xc3, 0xe9, 0x4b, 0xfd, 0xff, 0xff };
-static const uint8_t RI_BLANK_JMP[7] = { 0xe9, 0x4b, 0xa1, 0xcb, 0x0c, 0x90, 0x90 };  /* site -> RI_BLANK */
+static const uint8_t RI_BLANK_JMP[7] = { 0xe9, 0x4b, 0xa1, 0xd3, 0x0c, 0x90, 0x90 };  /* site -> RI_BLANK */
 static int g_ri_blank;                        /* 0 not yet, 1 in, -1 off */
 static void ri_song(void) {
     if (!g_ri_st) return;
@@ -2039,6 +2043,17 @@ static void ri_label_fine(uint64_t obj) {
     g_lbl_live_t = 0;
     g_lbl_good = obj;
     g_lbl_lost = 0;
+}
+
+/* Find the station name text object: the known-good fixed VA (RI_LBL_OBJ, as v0.2.0-beta used),
+   guarded by the same vtable check ri_label() applies. The broken text_store walk is skipped.
+   Returns the object pointer, or 0 if the guard fails. */
+static uint64_t ri_find_name_object(void) {
+    if (!g_base) return 0;
+    uint64_t obj = RI_LBL_OBJ, vt = 0;
+    if (rc_rd(obj, &vt, 8)) return 0;
+    if (vt != g_base + 0xA7B7D20u - 0x400000u) return 0;
+    return obj;
 }
 
 static void ri_label(void) {
@@ -2360,7 +2375,7 @@ static int g_ic;                              /* 0 not yet, 1 waiting for the im
 static int64_t g_ic_t;
 static uint64_t g_ic_tex, g_ic_orig, g_ic_slot, g_ic_img;
 static int g_ic_wait_log;
-static const uint8_t IC_NAMES_JMP[8] = { 0xe9, 0xbb, 0x9e, 0x89, 0x0c, 0x90, 0x90, 0x90 };
+static const uint8_t IC_NAMES_JMP[8] = { 0xe9, 0xbb, 0x9e, 0x91, 0x0c, 0x90, 0x90, 0x90 };
 static uint64_t icon_row_slot(uint64_t key) {
     uint8_t fast = 0; uint64_t arr = 0, tab = 0, page = 0, base = 0; uint16_t n = 0, idx = 0, b2[2];
     uint32_t i0 = (uint32_t)(key & 0xFFF);
@@ -2384,13 +2399,52 @@ static int tex_dims_ok(uint64_t t, int want128) {
     return want128 ? wh[0] == 0x80 && wh[1] == 0x80 : wh[0] >= 1 && wh[0] <= 4096 && wh[1] >= 1 && wh[1] <= 4096;
 }
 static uint32_t ic_va(void) { return g_tc_done ? g_tc_va[0] : 0; }   /* where the icon hook was placed */
-static void ic_site_back(void) {             /* text lookup site back to the names jump (only if it is ours) */
-    /* disabled: iconpick v3 uses IP_SITE (0x2402FB0) */
-    (void)g_base;
+/* text lookup site 0x1F6B340: original prologue 55 48 89 E5 41 57 41 56 (8 bytes).
+   We patch it with a 5-byte jmp to the icon hook + 3 NOPs (8 bytes total).
+   On restore, we put back the original 8-byte prologue. */
+#define RI_TEXT_SITE       0x1F6B340u
+#define RI_TEXT_SITE_ORIG  "\x55\x48\x89\xE5\x41\x57\x41\x56"   /* 8 bytes */
+
+static void ic_site_back(void) {             /* text lookup site back to original prologue (only if it is ours) */
+    if (!g_base) return;
+    uint8_t cur[8];
+    if (phys_rw(g_base + RI_TEXT_SITE, cur, 8, 0)) return;
+    /* Check if site currently contains our jmp to the icon hook */
+    uint32_t ih = ic_va();
+    if (!ih) return;
+    int32_t our_rel = (int32_t)(ih - (RI_TEXT_SITE + 5));
+    uint8_t our_jmp[8] = { 0xE9, (uint8_t)our_rel, (uint8_t)(our_rel >> 8), (uint8_t)(our_rel >> 16), (uint8_t)(our_rel >> 24), 0x90, 0x90, 0x90 };
+    if (memcmp(cur, our_jmp, 8) == 0) {
+        /* Restore original prologue */
+        phys_rw(g_base + RI_TEXT_SITE, (void *)RI_TEXT_SITE_ORIG, 8, 1);
+        lg("Radio icon: site 0x%x restored to original prologue", RI_TEXT_SITE);
+    }
 }
+
 static int ic_site_hook(void) {
-    /* disabled: iconpick v3 uses IP_SITE (0x2402FB0) */
-    (void)g_base;
+    if (!g_base || !g_tc_done) return -1;
+    uint32_t ih = g_tc_va[0];   /* ICON blob is at index 0 */
+    if (!ih) return -1;
+    uint8_t cur[8];
+    if (phys_rw(g_base + RI_TEXT_SITE, cur, 8, 0)) return -1;
+    /* Already patched with our jmp? */
+    int32_t our_rel = (int32_t)(ih - (RI_TEXT_SITE + 5));
+    uint8_t our_jmp[8] = { 0xE9, (uint8_t)our_rel, (uint8_t)(our_rel >> 8), (uint8_t)(our_rel >> 16), (uint8_t)(our_rel >> 24), 0x90, 0x90, 0x90 };
+    if (memcmp(cur, our_jmp, 8) == 0) return 0;
+    /* Verify site begins with original prologue (first 5 bytes: 55 48 89 E5 41) */
+    static const uint8_t orig_prefix[5] = { 0x55, 0x48, 0x89, 0xE5, 0x41 };
+    if (memcmp(cur, orig_prefix, 5) != 0) {
+        lg("Radio icon: site 0x%x not original (got %02x%02x%02x%02x%02x), refusing to hook", RI_TEXT_SITE, cur[0], cur[1], cur[2], cur[3], cur[4]);
+        return -1;  /* fail closed */
+    }
+    /* Write our jmp + NOP padding */
+    if (phys_rw(g_base + RI_TEXT_SITE, our_jmp, 8, 1)) return -1;
+    uint8_t chk[8];
+    if (phys_rw(g_base + RI_TEXT_SITE, chk, 8, 0) || memcmp(chk, our_jmp, 8) != 0) {
+        lg("Radio icon: site 0x%x write verify failed", RI_TEXT_SITE);
+        return -1;
+    }
+    lg("Radio icon: site 0x%x hooked to 0x%x", RI_TEXT_SITE, ih);
     return 0;
 }
 static uint64_t ic_tm(void) {                 /* the UI texture manager (checked by its vtable) */
@@ -2637,9 +2691,10 @@ static int ip_alive_k(int k) {
     return !rc_rd(g + 0x46, &rc, 2) && rc >= 1;
 }
 static void ip_fill_single(void) {          /* texture from an earlier payload in this game: one folder picture */
-    if (g_fic_tex[0] || !g_ic_tex) return;
+    int k = (g_fic_i >= 0 && g_fic_i < FIC_MAX) ? g_fic_i : 0;   /* the folder being made now */
+    if (g_fic_tex[k] || !g_ic_tex) return;
     uint64_t tex = 0; phys_rw(g_base + RI_IC + 0x20, &tex, 8, 0);
-    g_fic_img[0] = g_ic_img; g_fic_tex[0] = g_ic_tex; g_fic_ui[0] = tex;
+    g_fic_img[k] = g_ic_img; g_fic_tex[k] = g_ic_tex; g_fic_ui[k] = tex;
     if (g_fic_i < 1) g_fic_i = 1;
 }
 static int ip_npics(void) { return g_fic_i < 1 ? 1 : g_fic_i > FIC_MAX ? FIC_MAX : g_fic_i; }   /* pictures made so far; 1 when there is only one (or none yet) */
@@ -2703,7 +2758,7 @@ static void ip_rebuild(void) {
 static void ip_tick(void) {                 /* every 250 ms (ri_tick) */
     static int64_t t_log;
     if (g_ip < 0 || !g_ri_iconkey) return;
-    if (g_ip == 0) { int r = ip_install(); if (r == -2) g_ip = -1; else if (!r) g_ip = 1; return; }
+    if (g_ip == 0) { fic_load(); int r = ip_install(); if (r == -2) g_ip = -1; else if (!r) g_ip = 1; return; }
     if (g_ip == 1) {
         if (g_ic != 2 || !g_ic_tex) return;
         ip_fill_single();
@@ -2757,7 +2812,7 @@ static int ri_tick(void) {
     if (!phys_rw(g_base + RI_ST + 0x2C, &ver, 4, 0) && ver != RI_MAGIC) { lg("Radio inject: state was cleared: written again"); ri_state_write(); }
     ri_song();
     ri_label();
-    /* ri_icon() removed: iconpick v3 (ip_tick) handles icons via IP_SITE (0x2402FB0) */
+    ri_icon();                              /* one picture per folder (own state machine, safe to call every 250 ms tick) */
     if (g_ri == 1) ip_tick();              /* iconpick v3: run while radio inject is active */
     uint16_t id = 0xFFFF;
     if (g_ri_st && !rc_rd(g_ri_st + 8, &id, 2) && id != g_ri_target) {   /* the station's sound id (it can change) */
@@ -2895,6 +2950,15 @@ static void game_loop(pid_t pid, uint64_t base, const struct pgroup *fovg) {
         }
         if (!alive) break;
     }
+    /* Restore original wave player vtable slot (GenerateFrame) so shutdown audio
+       teardown does not call our cave with bogus pointers. */
+    if (g_cave) {
+        uint64_t orig = g_base + RI_GENF;
+        phys_rw(g_base + RI_VT, &orig, 8, 1);
+        g_cave = 0;
+    }
+    /* Restore original text-lookup site prologue (icon hook). */
+    if (g_ic >= 0) ic_site_back();
     g_game = g_cave = 0; g_mem_t = g_mem_p = 0; g_own = g_own_pending = 0;
     if (g_rc_play) { player_cmd("pause"); g_rc_play = 0; lg("Radio: game closed while Custom played: player pause"); }
     lg("GTA VI closed: waiting for the next launch");

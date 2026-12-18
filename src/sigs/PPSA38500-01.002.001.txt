@@ -97,19 +97,19 @@ next_station_site=0xE4416B
 # return 0 (filled to base+0x6049F0 at load); 0 is accepted only for the file dry-run.
 checkq.rel.0xA395598 = 0x6049F0|0xE882800|0x0
 # song-line entry prologue: push rbp; mov rbp,rsp; push r14; push rbx.
-# src/patches.h:403 original "554889e5415653", replacement "e9bb9ecb0c9090".
-check8.0x1B482B0 = 554889e5415653|e9bb9ecb0c9090
+# src/patches.h:329 original "554889e5415653", replacement "e9bb9ed30c9090".
+check8.0x1B482B0 = 554889e5415653|e9bb9ed30c9090
 # icon image site: mov rsi,[rcx]; test rsi,rsi; je +0x28.
-# src/vipatch.c:2661-2662 (IP_SITE_ORIG / IP_SITE_NEW).
-check8.0x2402FB0 = 488b314885f67428|e94bfd3f0c909090
+# src/vipatch.c:2612-2613 (IP_SITE_ORIG / IP_SITE_NEW).
+check8.0x2402FB0 = 488b314885f67428|e94bfd470c909090
 # retune gate: mov r12,[rbp-0x10b8] -> jump to our own-block cave.
-# src/patches.h:395.
-check.0xE4397C = 0x48A58B4C|0x9BE67FE9
-# quiet cave A: same load form, second update-decision site. src/patches.h:398.
-check.0x6D9D0E = 0x60A58B4C|0x12839DE9
-# quiet cave B: same load form, third update-decision site. src/patches.h:399.
-check.0x6DACB9 = 0x60A58B4C|0x127422E9
-# random station pick: idiv dword [rcx+0x964]. src/patches.h:401.
-check.0x6AD1382 = 0x0964B9F7|0xD30D99E9
-# next-station skip: mov rax,[r15+r8*8+0x40]; mov rdx,[rax+0x368]. src/patches.h:405.
-check8.0xE4416B = 488b44d740488b90|e990e09b0d909090
+# src/patches.h:321.
+check.0xE4397C = 0x48A58B4C|0xA3E67FE9
+# quiet cave A: same load form, second update-decision site. src/patches.h:324.
+check.0x6D9D0E = 0x60A58B4C|0x1A839DE9
+# quiet cave B: same load form, third update-decision site. src/patches.h:325.
+check.0x6DACB9 = 0x60A58B4C|0x1A7422E9
+# random station pick: idiv dword [rcx+0x964]. src/patches.h:327.
+check.0x6AD1382 = 0x0964B9F7|0xDB0D99E9
+# next-station skip: mov rax,[r15+r8*8+0x40]; mov rdx,[rax+0x368]. src/patches.h:331.
+check8.0xE4416B = 488b44d740488b90|e990e0a30d909090

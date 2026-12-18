@@ -8,6 +8,10 @@
  *   render thread that call queues the texture and WAITS until the render thread has made it, so it must never run on a
  *   game thread (the render thread may be waiting for that thread): only our own helper thread waits.
  * Game facts from the user's notes and our dump decode; our own code. Code pages are execute-only: no constants in memory.
+ *
+ * The hook tail replays the 8-byte prologue of the original site (0x1F6B340: 55 48 89 E5 41 57 41 56)
+ * and jumps to site+8 (0x1F6B348). This eliminates the NAMES_THUNK cross-blob dependency that caused
+ * the crash when tc_ensure() relocated the thunk but the ICON hook's tail was baked to the prefer address.
  */
 typedef unsigned int u32; typedef unsigned long long u64;
 
@@ -20,9 +24,11 @@ struct IC {                         /* own block 0xE884190 (RVA), 0x28 bytes (0x
     u64 tex;                        /* +0x20 helper: GetTexture result (0 = failed) */
 };
 extern struct IC IC __attribute__((visibility("hidden")));
-extern u64 NAMES(u64 ref, u32 key, u64 a3, u64 a4) __attribute__((visibility("hidden")));
 extern u64 FACTORY(u64 a, u64 b, u64 *desc, u64 c, u64 d, u64 e) __attribute__((visibility("hidden")));
 extern u64 GETTEX(u64 img, u64 tm) __attribute__((visibility("hidden")));
+
+/* Tail function defined in icon_tail.S: replays original prologue and jumps to 0x1F6B348. */
+extern void icon_hook_tail(void) __attribute__((noreturn));
 
 static void *icon_worker(void *arg) {
     volatile struct IC *c = &IC;
@@ -48,5 +54,9 @@ __attribute__((section(".text.0hook"))) u64 icon_hook(u64 ref, u32 key, u64 a3, 
         int rc = (c->img && c->tm && pc) ? pc(&tid, 0, icon_worker, 0) : -1;
         if (c->done != 3) c->done = rc ? 4u : 2u;               /* the helper may already be done */
     }
-    return NAMES(ref, key, a3, a4);
+    /* Tail-call the naked thunk: compiler emits epilogue (restore callee-saved regs) then CALL.
+     * The thunk replays the original prologue and jumps to site+8. Extra return address on stack
+     * is harmless: original function returns to after the call, then icon_hook returns to game. */
+    icon_hook_tail();
+    __builtin_unreachable();
 }

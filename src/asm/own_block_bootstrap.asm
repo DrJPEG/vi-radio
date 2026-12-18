@@ -1,8 +1,9 @@
 ; VI-Radio own block bootstrap (R1) — 256 B, self-contained, data at +0xC0.
 ; Replaces asm/ownload.asm. Entered via one-shot wave-player vtable slot-0 swap.
 ; Behaviour: lock cmpxchg [flag],0->1 -> save caller-saved regs -> call [fn_mmap]
-; (flags 0x5012, size 0x40000) -> save result -> call [fn_error] -> read *__error -> errno
-; -> touch every page (if result >= 0) -> set flag=2 -> jmp [old] on EVERY call.
+; with addr = [blk] (the page-aligned block base VALUE, not its address) and
+; len = [size] -> store result -> success iff rax == [blk] -> touch every page,
+; else __error (null-checked) for errno -> set flag=2 -> jmp [old] on EVERY call.
 ; nasm -f bin -o own_block_bootstrap.bin own_block_bootstrap.asm
 
 BITS 64
@@ -45,38 +46,41 @@ entry:
     and     rsp, -16              ; 16-byte stack alignment for call
 
     ; Load arguments for mmap from our data block
-    lea     rdi, [rel blk]        ; addr (blk)
-    mov     esi, 0x40000          ; len (SZ)
+    mov     rdi, [rel blk]        ; addr = VALUE at blk (page-aligned block base)
+    mov     rsi, [rel size]       ; len = VALUE at size (0x40000)
     mov     edx, 3                ; prot = RW (PROT_READ|PROT_WRITE); RWX set by payload after map
     mov     ecx, MMAP_FLAGS       ; flags = 0x5012
     or      r8, -1                ; fd = -1
     xor     r9d, r9d              ; offset = 0
     call    [rel fn_mmap]         ; rax = mmap result (or negative errno)
 
-    ; Save mmap result around the __error call (rax is clobbered)
-    push    rax                   ; save mmap result
+    mov     [rel result], rax     ; store result first (NO push: rsp stays 16-aligned)
 
-    ; Call __error to get the errno pointer, then dereference it
-    call    [rel fn_error]        ; rax = &errno
-    mov     eax, [rax]            ; eax = *errno
-    mov     [rel err], eax        ; store errno
+    ; Success = returned pointer equals the requested block base (MAP_FIXED)
+    cmp     rax, [rel blk]
+    jne     .failed
 
-    ; Restore mmap result for page-touch and result storage
-    pop     rax                   ; rax = mmap result
-    mov     [rel result], rax     ; store mmap result
-
-    ; Touch every page of the mapped block so phys_rw finds them (only on success)
-    test    rax, rax              ; negative = error (mmap returns -errno)
-    js      .touch_done           ; skip touch if mmap failed
+    ; Touch every page of the mapped block so phys_rw finds them
     mov     rdx, 0
 .touch_loop:
-    cmp     rdx, 0x40000
+    cmp     rdx, [rel size]
     jge     .touch_done
     mov     byte [rax + rdx], 0
     add     rdx, PAGE_SZ
     jmp     .touch_loop
 .touch_done:
+    jmp     .done
 
+.failed:
+    ; Record errno only if __error is non-null (nothing pushed since and rsp,-16)
+    mov     rax, [rel fn_error]
+    test    rax, rax
+    jz      .done
+    call    rax                   ; rax = &errno
+    mov     eax, [rax]            ; eax = *errno
+    mov     [rel err], eax        ; store errno
+
+.done:
     ; Signal completion: flag = 2
     mov     dword [rel flag], 2
 
@@ -98,7 +102,8 @@ entry:
     jmp     [rel old]
 
 ; --- Data at EXACTLY +0xC0 (must match block_mapper.h BM_OFF_*) ---
-.org 0xC0
+; (nasm has no .org; pad the code region so flag lands at 0xC0)
+times BM_OFF_FLAG - ($ - $$) db 0
 flag:       dd 0                ; +0xC0: u32 (0=free, 1=running, 2=done)
 err:        dd 0                ; +0xC4: u32 errno
 result:     dq 0                ; +0xC8: u64 mmap return

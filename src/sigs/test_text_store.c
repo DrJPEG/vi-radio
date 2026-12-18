@@ -3,6 +3,13 @@
  * Host unit test for text_store (src/text_store.c).
  * Build/run: src/sigs/test.ps1  (or clang -std=c11 -o test_text_store test_text_store.c
  * ../text_store.c && ./test_text_store)
+ *
+ * Layout mirrors the game's real walk (disassembly of the lookup fn at
+ * RVA 0x8BE9B30): pool[idx*stride] -> set -> table{groupCount, groups},
+ * where `groups` is an INLINE array of 0x110-byte group structs
+ * Empty ctrl byte = 0x80 (empty sentinel per game vpsignb/vpmovmskb); the walk probes the home group
+ * (gidx = (key>>7) & (groupCount-1)) and stops at the first group with
+ * a 0x80 ctrl byte.  The bitmap is informational only (walk ignores it).
  */
 
 #include "../text_store.h"
@@ -16,29 +23,33 @@
 #define POOL_PTR      0xE76B238u  /* u64 -> POOL */
 #define STRIDE_U32    0xE76B240u  /* u32 = 8 */
 #define COUNT_U32     0xE76B244u  /* u32 = 3 */
-#define BITMAP_PTR    0xE76B258u  /* u64 -> BITMAP */
+#define BITMAP_PTR    0xE76B258u  /* u64 -> BITMAP (informational; walk ignores it) */
 
-#define POOL          0xE80000u   /* 3 u64 store ptrs (to SET0, SET1, SET2) */
-#define BITMAP        0xE80020u   /* one byte 0x05 => bits 0 and 2 set */
+#define POOL          0xE80000u   /* 3 u64 store ptrs (to SET0, SET1, SET2), stride 8 */
+#define SET0          0xE80020u   /* u64 -> TABLE0 */
+#define SET1          0xE80028u   /* u64 -> TABLE1 */
+#define SET2          0xE80030u   /* u64 -> TABLE2 */
 
-#define SET0          0xE80028u   /* u64 -> TABLE0 */
-#define SET1          0xE80030u   /* u64 -> TABLE1 */
-#define SET2          0xE80038u   /* u64 -> TABLE2 */
+#define TABLE0        0xE80040u   /* groupCount=8, groups=G0 (all groups zeroed) */
+#define TABLE1        0xE80058u   /* groupCount=4, groups=G1 (group0 touched, no KEY) */
+#define TABLE2        0xE80070u   /* groupCount=4, groups=G2 (group1 holds KEY) */
 
-#define TABLE0        0xE80040u   /* groupCount=8, groups=G0=0xE80070, zeroed */
-#define TABLE1        0xE80050u   /* groupCount=4, groups=G1=0xE800B0 */
-#define TABLE2        0xE80060u   /* groupCount=4, groups=G2=0xE800D0 */
+#define BITMAP        0xE80090u   /* one byte 0x05 => bits 0 and 2 set (unused by the walk) */
 
-#define GROUP1        0xE80210u   /* 0x110 bytes */
-#define GROUP2        0xE80330u   /* 0x110 bytes */
+#define GROUP_BYTES   0x110u      /* inline group struct size (game: imul rdi,rcx,0x110) */
+#define G0            0xE80100u   /* 8 inline groups = 0x880 bytes, all zero */
+#define G1            0xE80A00u   /* 4 inline groups = 0x440 bytes; group0 filled 0x80 */
+#define G2            0xE80F00u   /* 4 inline groups = 0x440 bytes; group1 planted with KEY */
 
-#define OBJ           0xE80450u   /* vtable=0xA3B7D20, string ptr at +8 */
+#define OBJ           0xE81400u   /* vtable=0xA3B7D20, string ptr at +8 */
 
-#define KEY           0xFD094486u /* planted in GROUP2 (set 2 live) */
-#define KEY2          0x12345678u /* planted in set 1 group, but bitmap clear */
+#define KEY           0xFD094486u /* planted in G2 group 1 ((KEY>>7)&3 == 1) */
+#define KEY2          0x12345678u /* nowhere: every probed group has no matching ctrl */
 #define KEY3          0x0BADF00Du /* nowhere */
 
-/* Highest address accessed: max(0xE76B258+8, 0xE80450+16) = 0xE76B260 */
+/* Highest address accessed: the globals at 0x0E76B238..0x0E76B25F (242 MB
+   range) dominate; the synthetic pool/set/group data sits at 0xE80000..0xE81410,
+   far below them. */
 #define MEM_SIZE      0xE76B260u
 static uint8_t *mem = NULL;
 static int fails = 0;
@@ -90,53 +101,43 @@ static void setup_mem(void)
     write_u32(COUNT_U32, 3);
     write_u64(BITMAP_PTR, BITMAP);
 
-    /* Bitmap: one byte 0x05 => bits 0 and 2 set (sets 0 and 2 live, set 1 dead) */
+    /* Bitmap: one byte 0x05 => bits 0 and 2 set (informational only) */
     write_u8(BITMAP, 0x05);
 
-    /* Pool: 3 pointers to SET0, SET1, SET2 */
+    /* Pool: 3 pointers to SET0, SET1, SET2 (stride 8) */
     write_u64(POOL + 0 * 8, SET0);
     write_u64(POOL + 1 * 8, SET1);
     write_u64(POOL + 2 * 8, SET2);
 
-    /* SET0 -> TABLE0 (zeroed groups) */
+    /* SETn -> TABLEn */
     write_u64(SET0, TABLE0);
-    /* SET1 -> TABLE1 */
     write_u64(SET1, TABLE1);
-    /* SET2 -> TABLE2 */
     write_u64(SET2, TABLE2);
 
-    /* TABLE0: groupCount=8, groups=0xE80070 (zeroed) */
+    /* TABLE0: groupCount=8, groups=G0 (all groups zeroed by calloc) */
     write_u32(TABLE0, 8);
-    write_u64(TABLE0 + 8, 0xE80070);
+    write_u64(TABLE0 + 8, G0);
 
-    /* TABLE1: groupCount=4, groups=G1=0xE800B0 */
+    /* TABLE1: groupCount=4, groups=G1 */
     write_u32(TABLE1, 4);
-    write_u64(TABLE1 + 8, 0xE800B0);
+    write_u64(TABLE1 + 8, G1);
 
-    /* TABLE2: groupCount=4, groups=G2=0xE800D0 */
+    /* TABLE2: groupCount=4, groups=G2 */
     write_u32(TABLE2, 4);
-    write_u64(TABLE2 + 8, 0xE800D0);
+    write_u64(TABLE2 + 8, G2);
 
-    /* GROUP1 at 0xE800B0: 4 group pointers, all zero (so set 1 never matches) */
-    memset(mem + 0xE800B0, 0, 4 * 8);
+    /* G1 group0: touched (all ctrl 0x80), no slot for any test key */
+    memset(mem + G1, 0x80, 16);
 
-    /* GROUP2 at 0xE800D0: 4 group pointers, all = GROUP2 (simplest) */
-    write_u64(0xE800D0 + 0 * 8, GROUP2);
-    write_u64(0xE800D0 + 1 * 8, GROUP2);
-    write_u64(0xE800D0 + 2 * 8, GROUP2);
-    write_u64(0xE800D0 + 3 * 8, GROUP2);
-
-    /* GROUP1 (0xE80210): fill all 16 control bytes with 0x80 (empty) */
-    memset(mem + GROUP1, 0x80, 16);
-    /* slots area zeroed by memset */
-
-    /* GROUP2 (0xE80330): fill all 16 control bytes with 0x80, then plant ONE slot at i=5 */
-    memset(mem + GROUP2, 0x80, 16);
-    /* slot i=5: control = KEY & 0x7F */
-    write_u8(GROUP2 + 5, (uint8_t)(KEY & 0x7F));
-    /* slot data at GROUP2 + 0x10 + 5*16 = GROUP2 + 0x60 */
-    write_u32(GROUP2 + 0x60 + 0, KEY);   /* hash */
-    write_u64(GROUP2 + 0x60 + 8, OBJ);    /* object pointer */
+    /* G2: all four groups touched (ctrl 0x80), then plant KEY in group 1
+       (gidx = (KEY>>7) & (4-1) == 1), slot i=5 */
+    memset(mem + G2, 0x80, 4 * GROUP_BYTES);
+    {
+        uint64_t grp1 = G2 + 1 * GROUP_BYTES;
+        write_u8(grp1 + 5, (uint8_t)(KEY & 0x7F));      /* ctrl = 0x06 */
+        write_u32(grp1 + 0x10 + 5 * 16, KEY);           /* slot hash */
+        write_u64(grp1 + 0x10 + 5 * 16 + 8, OBJ);       /* slot object */
+    }
 
     /* OBJ: vtable at +0 = 0xA3B7D20 (base is 0), string ptr at +8 */
     write_u64(OBJ + 0, 0xA3B7D20);
@@ -150,13 +151,13 @@ int main(void)
 
     setup_mem();
 
-    printf("test: ts_find_text_object with valid key (KEY in set 2, bitmap bit set)\n");
+    printf("test: ts_find_text_object with valid key (KEY in set 2, inline group 1)\n");
     result = ts_find_text_object(&c, KEY);
     check(result == OBJ, "KEY found -> OBJ");
 
-    printf("test: ts_find_text_object with KEY2 (set 1, bitmap bit CLEAR)\n");
+    printf("test: ts_find_text_object with KEY2 (nowhere; bitmap is ignored by the walk)\n");
     result = ts_find_text_object(&c, KEY2);
-    check(result == 0, "KEY2 not found (bitmap clear)");
+    check(result == 0, "KEY2 not found (no matching ctrl in any probed group)");
 
     printf("test: ts_find_text_object with KEY3 (nowhere)\n");
     result = ts_find_text_object(&c, KEY3);
@@ -177,3 +178,4 @@ int main(void)
     printf("\n%s (%d failure%s)\n", fails ? "FAIL" : "PASS", fails, fails == 1 ? "" : "s");
     return fails ? 1 : 0;
 }
+

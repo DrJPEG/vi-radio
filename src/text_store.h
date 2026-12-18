@@ -27,4 +27,17 @@ uint64_t ts_find_text_object(const ts_ctx *c, uint32_t key);
 /* Validate a text object: obj != 0 && *obj == base + 0xA3B7D20 (vtable guard). */
 int ts_object_ok(const ts_ctx *c, uint64_t obj);
 
+/* ------------------------------------------------------- TEMPORARY diagnostics
+ * Sink for one complete log line, already prefixed with "ts_diag: ".
+ * The payload installs its lg() wrapper here; without a sink the
+ * diagnostics are silent.  Remove together with ts_debug_lookup(). */
+typedef void (*ts_diag_log_fn)(const char *line);
+void ts_diag_set_log(ts_diag_log_fn fn);
+
+/* Re-walk the same path as ts_find_text_object() for `key` and log every
+ * live value / check ("ts_diag:" lines) explaining why the lookup failed.
+ * Diagnostic only: never changes lookup behaviour.  Runs at most once per
+ * process (static guard).  Call only after a failed lookup. */
+void ts_debug_lookup(const ts_ctx *c, uint32_t key);
+
 #endif

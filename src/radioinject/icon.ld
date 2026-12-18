@@ -1,5 +1,4 @@
 IC      = 0xE884190;
-NAMES   = 0xE885200;
 FACTORY = 0x8EE1900;
 GETTEX  = 0x8EF1290;
 ENTRY(icon_hook)

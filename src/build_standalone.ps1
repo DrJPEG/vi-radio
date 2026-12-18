@@ -30,6 +30,20 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       (Join-Path $srcDir 'sig_table.h')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# Verify jump targets in patches.h (catches M3.2 stale site jumps)
+& $py (Join-Path $srcDir 'verify_jumps.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Verify cave reservations (check_caves.py)
+& $py (Join-Path $srcDir 'check_caves.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Whole-payload own-block reference check: vipatch.c arrays, generated headers
+# (ri_cave.h / iconpick2.h / ri_iconhook.h / textfix.h), asm, radioinject *.ld,
+# bootstrap and any literal old-block address (catches the RI_BLANK_JMP class).
+& $py (Join-Path $srcDir 'verify_payload_refs.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 # Compile
 clang -target x86_64-sie-ps5 `
   -isysroot $env:PS5_PAYLOAD_SDK `

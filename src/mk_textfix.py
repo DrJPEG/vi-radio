@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""mk_textfix.py - emit src/textfix.h: the two eboot-text cave blobs VI-Radio places at runtime
-(OL own-block loader, icon hook), with a relocation table so the payload can copy each blob into a
+"""mk_textfix.py - emit src/textfix.h: the eboot-text cave blob VI-Radio places at runtime
+(icon hook), with a relocation table so the payload can copy the blob into a
 free stretch of the game's text padding (ps5-fg-ng fills 0x8F69300..0x8F6C000 at launch).
 
 Each fix entry is (offset of the disp/rel field, field size, absolute target).  When the blob moves,
@@ -11,13 +11,18 @@ exact.  Operands whose target is inside the blob are relative and need no entry.
   python3 mk_textfix.py --check  self-test: re-emit each blob at its preferred VA and compare
 
 Needs capstone.
+
+The ICON hook is now self-contained: its tail replays the 8-byte prologue of the original site
+(0x1F6B340: 55 48 89 E5 41 57 41 56) and jumps to site+8 (0x1F6B348). No separate NAMES_THUNK needed.
 """
 import re, sys, os
 from capstone import CS_ARCH_X86, CS_MODE_64, CS_OP_IMM, CS_OP_MEM, Cs
 from capstone.x86 import X86_REG_RIP
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BLOBS = [("ICON", HERE + "/ri_iconhook.h", r'RI_ICONHOOK_HEX\[\] = "([0-9a-f]+)"',      0x8F6AE70)]
+BLOBS = [
+    ("ICON", HERE + "/ri_iconhook.h", r'RI_ICONHOOK_HEX\[\] = "([0-9a-f]+)"',      0x8F6AE70),
+]
 md = Cs(CS_ARCH_X86, CS_MODE_64)
 md.detail = True
 
@@ -35,7 +40,16 @@ def fixups(name, base, b):
             if op.type == CS_OP_MEM and op.mem.base == X86_REG_RIP:
                 tgt, size = ins.address + ins.size + op.mem.disp, 4
             elif op.type == CS_OP_IMM and (ins.mnemonic in ("call", "jmp") or ins.mnemonic.startswith("j")):
-                tgt, size = op.imm, ins.imm_size
+                # For rel32 branches (imm_size == 4), capstone's op.imm is the RESOLVED target,
+                # but it's wrong when the instruction has a REX prefix (capstone includes prefix in ins.address/ins.size
+                # but the displacement is relative to the actual opcode start).  Compute from raw bytes.
+                if ins.imm_size == 4:
+                    # Raw displacement is the last 4 bytes of the instruction (little-endian, signed)
+                    raw_disp = int.from_bytes(ins.bytes[-4:], "little", signed=True)
+                    tgt = ins.address + ins.size + raw_disp
+                else:
+                    tgt = op.imm  # absolute (64-bit indirect, rare)
+                size = ins.imm_size
             else:
                 continue
             if base <= tgt < base + len(b):

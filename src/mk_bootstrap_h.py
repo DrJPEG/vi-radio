@@ -32,30 +32,33 @@ OUT_H = os.path.join(HERE, "own_bootstrap.h")
 #   push rax; push rcx; push rdx; push rsi; push rdi; push r8; push r9; push r10; push r11; push rbp
 #   mov rbp, rsp
 #   and rsp, -16
-#   lea rdi, [rel blk]
-#   mov esi, 0x40000
+#   mov rdi, [rel blk]      ; VALUE at blk (page-aligned block base), NOT its address
+#   mov rsi, [rel size]     ; VALUE at size (0x40000)
 #   mov edx, 3                ; prot = RW; RWX set by payload after map
 #   mov ecx, 0x5012
 #   or r8, -1
 #   xor r9d, r9d
 #   call [rel fn_mmap]
-#   push rax                ; save mmap result
-#   call [rel fn_error]     ; rax = &errno
-#   mov eax, [rax]          ; eax = *errno
-#   mov [rel err], eax
-#   pop rax                 ; restore mmap result
-#   mov [rel result], rax
-#
-#   test rax, rax
-#   js .touch_done
+#   mov [rel result], rax     ; store result first (NO push: rsp stays 16-aligned)
+#   cmp rax, [rel blk]        ; success = returned ptr == requested block base
+#   jne .failed
 #   mov rdx, 0
 # .touch_loop:
-#   cmp rdx, 0x40000
+#   cmp rdx, [rel size]
 #   jge .touch_done
 #   mov byte [rax+rdx], 0
 #   add rdx, 0x1000
 #   jmp .touch_loop
 # .touch_done:
+#   jmp .done
+# .failed:
+#   mov rax, [rel fn_error]   ; null-check __error before calling
+#   test rax, rax
+#   jz .done
+#   call rax                  ; rax = &errno
+#   mov eax, [rax]            ; eax = *errno
+#   mov [rel err], eax
+# .done:
 #   mov dword [rel flag], 2
 #
 #   mov rsp, rbp
@@ -105,31 +108,38 @@ _start:
     mov rbp, rsp
     and rsp, -16
 
-    lea rdi, [rip + blk]
-    mov esi, 0x40000
+    mov rdi, QWORD PTR [rip + blk]
+    mov rsi, QWORD PTR [rip + size]
     mov edx, 3
     mov ecx, 0x5012
     or r8, -1
     xor r9d, r9d
     call QWORD PTR [rip + fn_mmap]
 
-    push rax
-    call QWORD PTR [rip + fn_error]
-    mov eax, DWORD PTR [rax]
-    mov DWORD PTR [rip + err], eax
-    pop rax
     mov QWORD PTR [rip + result], rax
 
-    test rax, rax
-    js touch_done
-    xor rdx, rdx
+    cmp rax, QWORD PTR [rip + blk]
+    jne failed
+
+    mov rdx, 0
 touch_loop:
-    cmp rdx, 0x40000
+    cmp rdx, QWORD PTR [rip + size]
     jge touch_done
     mov BYTE PTR [rax + rdx], 0
     add rdx, 0x1000
     jmp touch_loop
 touch_done:
+    jmp done
+
+failed:
+    mov rax, QWORD PTR [rip + fn_error]
+    test rax, rax
+    jz done
+    call rax
+    mov eax, DWORD PTR [rax]
+    mov DWORD PTR [rip + err], eax
+
+done:
     mov DWORD PTR [rip + flag], 2
 
     mov rsp, rbp
