@@ -40,6 +40,19 @@ static void *icon_worker(void *arg) {
 }
 
 __attribute__((section(".text.0hook"))) u64 icon_hook(u64 ref, u32 key, u64 a3, u64 a4) {
+    /* Save all incoming argument registers (System V AMD64: RDI, RSI, RDX, RCX, R8, R9)
+     * before any call that may clobber them (FACTORY, pthread_create). They must be
+     * intact when we resume the original function at 0x1F6B348 via icon_hook_tail. */
+    u64 saved_rdi, saved_rsi, saved_rdx, saved_rcx, saved_r8, saved_r9;
+    asm volatile("mov %%rdi, %0\n\t"
+                 "mov %%rsi, %1\n\t"
+                 "mov %%rdx, %2\n\t"
+                 "mov %%rcx, %3\n\t"
+                 "mov %%r8, %4\n\t"
+                 "mov %%r9, %5\n\t"
+                 : "=r"(saved_rdi), "=r"(saved_rsi), "=r"(saved_rdx), "=r"(saved_rcx), "=r"(saved_r8), "=r"(saved_r9)
+                 : : "memory");
+
     volatile struct IC *c = &IC;
     u32 r = c->req;
     if (r == 1 && __atomic_exchange_n(&c->req, 2u, __ATOMIC_ACQ_REL) == 1) {
@@ -54,6 +67,18 @@ __attribute__((section(".text.0hook"))) u64 icon_hook(u64 ref, u32 key, u64 a3, 
         int rc = (c->img && c->tm && pc) ? pc(&tid, 0, icon_worker, 0) : -1;
         if (c->done != 3) c->done = rc ? 4u : 2u;               /* the helper may already be done */
     }
+
+    /* Restore argument registers before tail call to icon_hook_tail.
+     * The original function at 0x1F6B348 expects args in RDI, RSI, RDX, RCX, R8, R9. */
+    asm volatile("mov %0, %%rdi\n\t"
+                 "mov %1, %%rsi\n\t"
+                 "mov %2, %%rdx\n\t"
+                 "mov %3, %%rcx\n\t"
+                 "mov %4, %%r8\n\t"
+                 "mov %5, %%r9\n\t"
+                 : : "r"(saved_rdi), "r"(saved_rsi), "r"(saved_rdx), "r"(saved_rcx), "r"(saved_r8), "r"(saved_r9)
+                 : "rdi", "rsi", "rdx", "rcx", "r8", "r9", "memory");
+
     /* Tail-call the naked thunk: compiler emits epilogue (restore callee-saved regs) then CALL.
      * The thunk replays the original prologue and jumps to site+8. Extra return address on stack
      * is harmless: original function returns to after the call, then icon_hook returns to game. */

@@ -1,3 +1,11 @@
+> **STATUS 2026-12-18 — STALE (describes the pre-R1 layout).** This file documents the layout before the
+> R1 block-mapper rewrite. Current tree differences: the own block is now `0xE880000` (absolute `0xEC80000`,
+> not `0xE800000`/`0xEC00000`); the eboot own-block loader cave `0x8F69380` and `asm/ownload.asm` are
+> retired (R1 uses a no-ptrace block mapper + 256-byte bootstrap; RI_CAVE is now RVA `0xE882800`); the icon
+> hook `0x8F6AE70` still stays in eboot text. The final in-block layout is pending phase **P1** of
+> `PLAN.md`; this file is fully refreshed in phase **P4**. Treat the range tables below as the living
+> coexistence reference for other mods, but re-derive our own rows against the current tree before relying on them.
+
 # Reserved byte ranges - coexistence reference
 
 `vi-radio.elf` reserves the eboot / own-block byte ranges below, for Miami Simulator 6 `PPSA38500` `01.002.001`
