@@ -1,5 +1,7 @@
-/* VI-Radio Custom radio: own wheel icon (RADIO-INJECT.md sec. 7). One-shot hook chained in front of the payload names cave
- * at the game's text lookup 0x1F6B340 (runs on the thread that asks for text = a game UI thread, not the audio thread).
+/* VI-Radio Custom radio: own wheel icon (RADIO-INJECT.md sec. 7). The .text.0entry entry thunk (icon_tail.S:icon_hook) is self-contained:
+ * it saves the args, calls the C body (icon_body), restores the args, replays the original prologue, and JMPs directly to the game's
+ * text lookup 0x1F6B348 (site 0x1F6B340 + 8); the thunk resumes the game's text-lookup function in place (no separate names cave in
+ * the chain). The lookup runs on the thread that asks for text = a game UI thread, not the audio thread.
  * Pass 1 (IC.req = 1): one 128x128 RGBA image from the game's UI image factory (RVA 0x8EE1900 = RawImage::Create(format 1,
  *   1 mip, &{w 128, h 128}, use 0, heap 0, sync 0)), kept alive (+1 on its count at +8), stored in IC.img. It has no GPU
  *   texture yet (+0x10 = 0): the payload fills its pixels first.
@@ -7,11 +9,12 @@
  *   The helper calls the image's GetTexture (RVA 0x8EF1290, vtable slot 22) with the UI texture manager (IC.tm). Off the
  *   render thread that call queues the texture and WAITS until the render thread has made it, so it must never run on a
  *   game thread (the render thread may be waiting for that thread): only our own helper thread waits.
- * Game facts from the user's notes and our dump decode; our own code. Code pages are execute-only: no constants in memory.
+ * Game facts from the user's notes and our own dump decode; our own code. Code pages are execute-only: no constants in memory.
  *
- * The hook tail replays the 8-byte prologue of the original site (0x1F6B340: 55 48 89 E5 41 57 41 56)
- * and jumps to site+8 (0x1F6B348). This eliminates the NAMES_THUNK cross-blob dependency that caused
- * the crash when tc_ensure() relocated the thunk but the ICON hook's tail was baked to the prefer address.
+ * The ENTRY THUNK (icon_tail.S:icon_hook in .text.0entry) owns ALL argument register preservation and the tail transfer.
+ * It saves RDI,RSI,RDX,RCX,R8,R9, calls this C function (icon_body), restores the args, replays the original
+ * 8-byte prologue (push rbp; mov rbp,rsp; push r15; push r14), and JMPs to 0x1F6B348.
+ * This C body is a plain function that RETURNS NORMALLY.
  */
 typedef unsigned int u32; typedef unsigned long long u64;
 
@@ -27,9 +30,7 @@ extern struct IC IC __attribute__((visibility("hidden")));
 extern u64 FACTORY(u64 a, u64 b, u64 *desc, u64 c, u64 d, u64 e) __attribute__((visibility("hidden")));
 extern u64 GETTEX(u64 img, u64 tm) __attribute__((visibility("hidden")));
 
-/* Tail function defined in icon_tail.S: replays original prologue and jumps to 0x1F6B348. */
-extern void icon_hook_tail(void) __attribute__((noreturn));
-
+/* Helper thread entry (plain C, called via pthread_create from icon_body). */
 static void *icon_worker(void *arg) {
     volatile struct IC *c = &IC;
     (void)arg;
@@ -39,20 +40,8 @@ static void *icon_worker(void *arg) {
     return 0;
 }
 
-__attribute__((section(".text.0hook"))) u64 icon_hook(u64 ref, u32 key, u64 a3, u64 a4) {
-    /* Save all incoming argument registers (System V AMD64: RDI, RSI, RDX, RCX, R8, R9)
-     * before any call that may clobber them (FACTORY, pthread_create). They must be
-     * intact when we resume the original function at 0x1F6B348 via icon_hook_tail. */
-    u64 saved_rdi, saved_rsi, saved_rdx, saved_rcx, saved_r8, saved_r9;
-    asm volatile("mov %%rdi, %0\n\t"
-                 "mov %%rsi, %1\n\t"
-                 "mov %%rdx, %2\n\t"
-                 "mov %%rcx, %3\n\t"
-                 "mov %%r8, %4\n\t"
-                 "mov %%r9, %5\n\t"
-                 : "=r"(saved_rdi), "=r"(saved_rsi), "=r"(saved_rdx), "=r"(saved_rcx), "=r"(saved_r8), "=r"(saved_r9)
-                 : : "memory");
-
+static void icon_body_work(u64 ref, u32 key, u64 a3, u64 a4) {
+    (void)ref; (void)key; (void)a3; (void)a4;
     volatile struct IC *c = &IC;
     u32 r = c->req;
     if (r == 1 && __atomic_exchange_n(&c->req, 2u, __ATOMIC_ACQ_REL) == 1) {
@@ -67,21 +56,10 @@ __attribute__((section(".text.0hook"))) u64 icon_hook(u64 ref, u32 key, u64 a3, 
         int rc = (c->img && c->tm && pc) ? pc(&tid, 0, icon_worker, 0) : -1;
         if (c->done != 3) c->done = rc ? 4u : 2u;               /* the helper may already be done */
     }
+}
 
-    /* Restore argument registers before tail call to icon_hook_tail.
-     * The original function at 0x1F6B348 expects args in RDI, RSI, RDX, RCX, R8, R9. */
-    asm volatile("mov %0, %%rdi\n\t"
-                 "mov %1, %%rsi\n\t"
-                 "mov %2, %%rdx\n\t"
-                 "mov %3, %%rcx\n\t"
-                 "mov %4, %%r8\n\t"
-                 "mov %5, %%r9\n\t"
-                 : : "r"(saved_rdi), "r"(saved_rsi), "r"(saved_rdx), "r"(saved_rcx), "r"(saved_r8), "r"(saved_r9)
-                 : "rdi", "rsi", "rdx", "rcx", "r8", "r9", "memory");
-
-    /* Tail-call the naked thunk: compiler emits epilogue (restore callee-saved regs) then CALL.
-     * The thunk replays the original prologue and jumps to site+8. Extra return address on stack
-     * is harmless: original function returns to after the call, then icon_hook returns to game. */
-    icon_hook_tail();
-    __builtin_unreachable();
+/* Plain C function, returns normally. The thunk in icon_tail.S handles all arg save/restore and tail jump. */
+__attribute__((section(".text.0hook"))) u64 icon_body(u64 ref, u32 key, u64 a3, u64 a4) {
+    icon_body_work(ref, key, a3, a4);
+    return 0;  /* return value ignored by thunk; kept for consistent signature */
 }

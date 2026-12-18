@@ -83,7 +83,7 @@ The three free areas in the eboot are:
 | `0x8F6AC00` | `0x8F6AD1E` | Mandy replaces Lucia | asm/swapstream.asm |
 | `0x8F6AC00` | `0x8F6AD1E` | Vicky replaces Lucia | asm/swapstream.asm |
 | `0x8F6AE00` | `0x8F6AE6D` | No clothing |  |
-| `0x8F6AE70` | `0x8F6AFE0` | Custom radio | radioinject/icon.ld icon hook, 312 B used. Stays here: in the own block the game closed on wheel scroll (it starts a game thread) |
+| `0x8F6AE70` | `0x8F6AFE0` | Custom radio | radioinject/icon.ld icon hook, 328 B used. Stays here: in the own block the game closed on wheel scroll (it starts a game thread) |
 | `0x8F6B000` | `0x8F6B3B1` | Freecam | asm/freecam.asm |
 | `0x8F6B700` | `0x8F6B744` | Custom radio | radio/custom/offcave.asm (clone mode: tv.txt; written by radiocustom.elf) |
 | `0x8F6B780` | `0x8F6B880` | Custom radio | radio/custom/skipcave.asm (clone mode: tv.txt; written by radiocustom.elf) |

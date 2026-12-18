@@ -5,7 +5,7 @@ ENTRY(icon_hook)
 SECTIONS {
   /* free: 0x8F6AE70..0x8F6AFDF (0x8F6AFE0 = the 20-byte "no song line" cave) */
   . = 0x8F6AE70;
-  .text : { *(.text.0hook) *(.text*) }
+  .text : { *(.text.0entry) *(.text.0hook) *(.text*) }
   ASSERT(. <= 0x8F6AFE0, "icon hook too big")
   . = 0xE884240;
   .rodata : { *(.rodata*) *(.data*) *(.bss*) *(COMMON) }

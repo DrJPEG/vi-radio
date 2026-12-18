@@ -1,11 +1,15 @@
 $env:PS5_PAYLOAD_SDK = 'D:\OpenCode\cache\opencode\ps5-payload-sdk'
 $env:PATH = 'C:\Users\Carson\.local\share\retcomm\toolchains\cmake-clang-v1\latest\bin;C:\Program Files\LLVM\bin;' + $env:PATH
 
-$src = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\vipatch.c'
-$obj = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\vi-radio.o'
-$out = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\vi-radio.elf'
+$rootDir = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio'
+$src = Join-Path $rootDir 'src\vipatch.c'
+$obj = Join-Path $rootDir 'vi-radio.o'
+$out = Join-Path $rootDir 'vi-radio.elf'
 
-$srcDir = Split-Path $src
+$srcDir = Join-Path $rootDir 'src'
+
+# Ensure we run from the project root so relative paths like 'src/patches.h' work
+Set-Location $rootDir
 $src2 = Join-Path $srcDir 'sig_values.c'
 $obj2 = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\vi-radio-sigvalues.o'
 $src3 = Join-Path $srcDir 'text_store.c'
@@ -26,6 +30,10 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Regenerate textfix.h from ri_iconhook.h (icon hook blob + relocation table)
 & $py (Join-Path $srcDir 'mk_textfix.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Verify icon hook blob (no UD2, correct tail jump, balanced arg reg save/restore, prologue replay)
+& $py (Join-Path $srcDir 'verify_iconhook.py')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Rebuild the embedded signature table from the canonical .txt
