@@ -24,6 +24,10 @@ if (-not (Test-Path $py)) { $py = 'python' }
 & $py (Join-Path $srcDir 'mk_bootstrap_h.py')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# Regenerate textfix.h from ri_iconhook.h (icon hook blob + relocation table)
+& $py (Join-Path $srcDir 'mk_textfix.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 # Rebuild the embedded signature table from the canonical .txt
 & $py (Join-Path $srcDir 'sigs\mk_sig_h.py') `
       (Join-Path $srcDir 'sigs\PPSA38500-01.002.001.txt') `
@@ -113,3 +117,8 @@ ld.lld.exe -m elf_x86_64_fbsd --sysroot="$env:PS5_PAYLOAD_SDK" `
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if (Get-Command file -ErrorAction SilentlyContinue) { file $out }
+
+# Build-integrity guard: generated headers must match the source hook blob and
+# vi-radio.elf must embed the current icon hook (not a stale textfix.h blob).
+& $py (Join-Path $srcDir 'verify_generated.py') $out
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
