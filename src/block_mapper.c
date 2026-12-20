@@ -10,6 +10,17 @@
 #include <unistd.h>
 #include <time.h>
 
+/* Set a region RWX, retrying with a short doubling backoff (Leonida Enhanced Edition's own_protect
+   recipe: 20/40/80/160/320 ms). Returns 0 on success, -1 if it never took. */
+int bm_protect_rwx(pid_t pid, uint64_t addr, uint64_t len) {
+    for (int i = 0, wait = 20; i < 5; i++, wait *= 2) {
+        if (!kernel_mprotect(pid, (intptr_t)addr, len, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
+        blg("Block mapper: mprotect RWX at %llx rc!=0 (try %d)", (unsigned long long)addr, i + 1);
+        if (i < 4) usleep((useconds_t)wait * 1000);
+    }
+    return -1;
+}
+
 /* Check if a 256-byte window is all zeros. */
 static int bm_window_free(uint64_t window) {
     unsigned char buf[BM_WINDOW_SZ];
@@ -237,8 +248,8 @@ int bm_map_at(struct BlockSpec *spec, uint64_t blk, uint64_t *out_blk) {
     }
     blg("Block mapper: reusing existing block at %llx", (unsigned long long)blk);
     /* Ensure block is RWX for our caves. */
-    int mpr = kernel_mprotect(spec->pid, (intptr_t)blk, BM_SLOT_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
-    blg("Block mapper: block %llx set RWX rc=%d", (unsigned long long)blk, mpr);
+    if (bm_protect_rwx(spec->pid, blk, BM_SLOT_SZ)) { blg("Block mapper: block %llx not RWX", (unsigned long long)blk); return -1; }
+    blg("Block mapper: block %llx set RWX", (unsigned long long)blk);
     *out_blk = blk;
     return 0;
 }
@@ -362,8 +373,11 @@ int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
             }
 
             /* Set block RWX so our caves can execute (bootstrap mapped RW only). */
-            int mpr = kernel_mprotect(spec->pid, (intptr_t)blk, BM_SLOT_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
-            blg("Block mapper: block %llx set RWX rc=%d", (unsigned long long)blk, mpr);
+            if (bm_protect_rwx(spec->pid, blk, BM_SLOT_SZ)) {
+                blg("Block mapper: block %llx could not be made RWX: not usable", (unsigned long long)blk);
+                return -1;
+            }
+            blg("Block mapper: block %llx set RWX", (unsigned long long)blk);
 
             *out_blk = blk;
             return 0;
@@ -401,8 +415,11 @@ int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
             for (uint64_t o = 0; o < BM_SLOT_SZ; o += sizeof page) wr |= kernel_proc_copyin(spec->pid, page, (intptr_t)(blk + o), sizeof page);
 
             /* Set block RWX so our caves can execute (bootstrap mapped RW only). */
-            int mpr = kernel_mprotect(spec->pid, (intptr_t)blk, BM_SLOT_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
-            blg("Block mapper: block %llx set RWX rc=%d", (unsigned long long)blk, mpr);
+            if (bm_protect_rwx(spec->pid, blk, BM_SLOT_SZ)) {
+                blg("Block mapper: block %llx could not be made RWX: not usable", (unsigned long long)blk);
+                return -1;
+            }
+            blg("Block mapper: block %llx set RWX", (unsigned long long)blk);
 
             *out_blk = blk;
             return 0;

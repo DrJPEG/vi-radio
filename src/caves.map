@@ -66,6 +66,7 @@ own    | 0xE882000 | 0xE8821A0   | Custom radio           |          | gate / qu
 own    | 0xE882200 | 0xE882230   | Custom radio           |          | next-skip cave (1.9.1: 0x8F6B744)
 own    | 0xE882300 | 0xE8823C0   | Custom radio           |          | one-shot name capture, CAP_CAVE 179 B (1.9.1: 0x8F6B600)
 own    | 0xE882400 | 0xE882440   | Custom radio           |          | "no song line" cave RI_BLANK v2 37 B + hop station ptr RI_BLANK_HOP 0xE882438 (1.9.1: 0x8F6AFE0)
+own    | 0xE882500 | 0xE882540   | Custom radio           |          | stay cave ri_stay.asm 50 B (vehicle emitter vt[0x20] slot 0xA350FC0 -> 0xE882500, calls orig 0x1715B40) + kept-leaves counter RI_STAY_CNT 0xE882538
 own    | 0xE882800 | 0xE882C00   | Custom radio           |          | radioinject/ri.c v2 radio inject, 937 B used (1.9.1: 0x8F6B9A0)
 own    | 0xE882C00 | 0xE882C80   | Custom radio           |          | station bitmap RIBM (1024 sound ids get our music: folder stations, live label hop; ri.c v2)
 own    | 0xE882C80 | 0xE882CA0   | Custom radio           |          | radio inject RIOW (ri.c v2 struct RO): which wave player of Custom has the music, 24 B

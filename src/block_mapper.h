@@ -106,3 +106,7 @@ int bm_map_at(struct BlockSpec *spec, uint64_t blk, uint64_t *out_blk);
 
 /* Clean up a bootstrap window after use (zero it, restore protection). */
 void bm_cleanup_window(uint64_t window);
+
+/* Set a region RWX, retrying with a short doubling backoff (LEE's own_protect recipe).
+   Returns 0 on success, -1 if it never took. */
+int bm_protect_rwx(pid_t pid, uint64_t addr, uint64_t len);
