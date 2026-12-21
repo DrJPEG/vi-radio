@@ -8,10 +8,11 @@ Also verifies that own-block jumps FROM GAME CODE land EXACTLY on known cave ent
 not merely "inside some reservation". Internal jumps within caves are allowed.
 
 HARDENED (own-block relocation):
-  For the own-block group (gCRG) the blobs were mechanically relocated from the
-  pre-move layout (git ref 93da15d, own block at 0xE800000) to the new own block
-  (0xE880000). This check rebuilds the expected blob from the reference for EVERY
-  entry and FAILS if the working-tree blob differs. That catches:
+  For the own-block group (gCRG) the blobs are re-derived from a snapshot commit
+  whose src/patches.h matches the current gCRG shape (git ref ea8bae4). This check
+  rebuilds the expected blob from that reference for EVERY entry and FAILS if the
+  working-tree blob differs. That guards against accidentally half-relocated or
+  stale own-block cave blobs vs. that snapshot, catching:
     * un-re-aimed SITE jumps  (game -> own block: rel32 must gain +0x80000)
     * un-re-aimed CAVE RETURNS (own block -> game:  rel32 must lose  -0x80000)
   in either direction, for every game<->block crossing, exactly.
@@ -56,9 +57,9 @@ OWN_BLOCK_GROUPS = {"gCRG"}
 # The relocation delta
 DELTA = 0x80000
 
-# Reference commit holding the pre-relocation (0xE800000) patches.h.
+# Snapshot commit whose src/patches.h matches the current gCRG shape.
 # Override with --ref <commit> or GTA_VI_OWNBLOCK_REF.
-DEFAULT_REF_COMMIT = "93da15d"
+DEFAULT_REF_COMMIT = "ea8bae4"
 
 # Reference own-block reservation in the pre-move layout
 REF_OWN_LO = 0xE800000

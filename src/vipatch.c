@@ -792,13 +792,14 @@ static int wheel_custom_entry(void) {
     int idx = lv_stations(st, &wheel);
     return idx >= 0 && g_rw_entry == idx;
 }
+static int inject_active(void);               /* source-agnostic "our station is playing" signal; defined with the inject globals below */
 static int wheel_on_custom(void) {
     uint8_t tf[2] = {0}, on = 0; uint64_t ro = 0, cur = 0, em = 0;
     if (!g_ri_st || rc_rd(g_base + RVA_TIMEFLAGS, tf, 2) || !(tf[0] & 0x04) || tf[1] || rc_rd(g_base + 0xDCEC6C0u, &ro, 8) || !ro ||
         !radio_wheel_open(ro)) { g_rw_entry = -1; g_rw_cb = 0; return 0; }
     int hl = wheel_custom_entry();            /* every poll while open: it follows the wheel's events */
     if (rc_rd(ro + 0xF68, &cur, 8) || rc_rd(ro + 0xF90, &em, 8) || rc_rd(ro + 0x1008, &on, 1)) return 0;
-    int r = hl && cur == g_ri_st && on == 1 && em;
+    int r = hl && (inject_active() || (cur == g_ri_st && on == 1 && em));
     if (!g_rw_det) { g_rw_det = 1; lg("Radio: wheel on Custom detect: callback=%u slot=%d -> %d", g_rw_cb, g_rw_entry, r); }
     return r;
 }
@@ -886,6 +887,8 @@ static uint64_t g_ri_malloc;
 static uint32_t g_ri_target = 0xFFFF;
 static uint64_t g_ri_st;                      /* the unlocked hidden station (T2) */
 static uint64_t g_ri_iconkey;                 /* Custom's wheel icon key (the donor's), 0 = none */
+static int64_t g_hit_t; static uint32_t g_hit_last;   /* inject hits moved recently = our station is playing (any source) */
+static int inject_active(void) { return g_hit_t && now_ms() - g_hit_t < 1000; }
 #define RI_HASH 0xFD094486u
 #define RI_ICON_DONOR 0x914C61B6u                 /* hidden station whose wheel icon Custom borrows (lowbit's choice) */
 #define RI_FX_REF 0x0020283Cu                     /* the hidden station's effect reference (asset +0x2C), 01.002.001 */
@@ -1228,9 +1231,10 @@ static void ri_label(void) {
     /* radio on (any station, like the game's stations) held 0.5 s, and a song name from the player */
     uint64_t ro = 0; uint8_t on = 0; char song[128] = {0}, t[RI_LBL_N], now[RI_LBL_N];
     rc_rd(g_base + 0xDCEC6C0u, &ro, 8); if (ro) rc_rd(ro + 0x1008, &on, 1);
+    int active = on == 1 || inject_active();       /* source-agnostic: car, stereo, headphones */
     static int seen; static int64_t seen_t;
-    if (on != seen) { seen = on; seen_t = now_ms(); }
-    if (now_ms() - seen_t >= 500) g_lbl_on = seen == 1;
+    if (active != seen) { seen = active; seen_t = now_ms(); }
+    if (now_ms() - seen_t >= 500) g_lbl_on = seen;
     phys_rw(g_base + RI_STG, song, sizeof song - 1, 0);
     if (g_lbl_on && song[0]) {                     /* R2 / L2 hint with the game's own glyphs (lowbit's label) */
         static const char hint[] = "~n~~n~~INPUT_SCRIPT_LT~ ~INPUT_SCRIPT_RT~ Skip song";   /* empty line: buttons apart from the song */
@@ -1979,6 +1983,9 @@ static void ri_keep_playable(void) {
 static int ri_tick(void) {
     if (!g_ri) ri_install();
     if (g_ri != 1) return 0;
+    {   uint32_t h = 0;                     /* source-agnostic: our station is mixed (car/stereo/headphones) when hits moves */
+        if (!phys_rw(g_base + RI_ST + 0x34u, &h, 4, 0) && h != g_hit_last) { g_hit_last = h; if (h) g_hit_t = now_ms(); }
+    }
     uint32_t ver = 0;
     if (!phys_rw(g_base + RI_ST + 0x2C, &ver, 4, 0) && ver != RI_MAGIC) { lg("Radio inject: state was cleared: written again"); ri_state_write(); }
     ri_song();
@@ -2075,7 +2082,7 @@ static void own_tick(void) {
 static void game_loop(pid_t pid, uint64_t base) {
     g_pid = pid; g_base = base; g_game = 1; g_cave = 0; g_mem_t = g_mem_p = 0;
     g_rv_last = -1;   /* new game: the rows start empty, put the saved values back */
-    g_rc_state = 0; g_rc_stable = 0; g_rc_obj = 0; g_rc_play = 0; g_ri = 0; g_ri_target = 0xFFFF; g_ri_st = 0; g_ri_blank = 0; g_ri_stay = 0; g_kp_logged = 0; g_kp_repairs = 0; g_rw_cb = 0; g_rw_entry = -1; g_rw_det = 0; g_lbl_obj = 0; g_lbl_orig = 0; g_lbl_last[0] = 0; g_lbl_on = 0; g_ic = 0; g_ic_tex = 0; g_ic_orig = 0; g_ic_slot = 0; g_ic_img = 0; g_ri_iconkey = 0; g_ip = 0; g_ip_warned = 0; g_fic_i = 0; g_ip_pinned = 0; memset(g_fic_tex, 0, sizeof g_fic_tex); memset(g_fic_img, 0, sizeof g_fic_img); memset(g_fic_ui, 0, sizeof g_fic_ui); g_lbl_good = 0; g_lbl_lost = 0; g_lbl_rearms = 0; g_lbl_bad = 0; g_lbl_blips = 0; g_lbl_calls = 0; g_lbl_rearm_t = 0; g_lbl_live_t = 0; g_lbl_ran_t = 0; g_lbl_seen_t = 0;
+    g_rc_state = 0; g_rc_stable = 0; g_rc_obj = 0; g_rc_play = 0; g_ri = 0; g_ri_target = 0xFFFF; g_ri_st = 0; g_ri_blank = 0; g_ri_stay = 0; g_hit_t = 0; g_hit_last = 0; g_kp_logged = 0; g_kp_repairs = 0; g_rw_cb = 0; g_rw_entry = -1; g_rw_det = 0; g_lbl_obj = 0; g_lbl_orig = 0; g_lbl_last[0] = 0; g_lbl_on = 0; g_ic = 0; g_ic_tex = 0; g_ic_orig = 0; g_ic_slot = 0; g_ic_img = 0; g_ri_iconkey = 0; g_ip = 0; g_ip_warned = 0; g_fic_i = 0; g_ip_pinned = 0; memset(g_fic_tex, 0, sizeof g_fic_tex); memset(g_fic_img, 0, sizeof g_fic_img); memset(g_fic_ui, 0, sizeof g_fic_ui); g_lbl_good = 0; g_lbl_lost = 0; g_lbl_rearms = 0; g_lbl_bad = 0; g_lbl_blips = 0; g_lbl_calls = 0; g_lbl_rearm_t = 0; g_lbl_live_t = 0; g_lbl_ran_t = 0; g_lbl_seen_t = 0;
     lv_reset(); memset(g_rbm, 0, sizeof g_rbm); g_rbm_dirty = 1; g_lv_mute = 0xFFFF; g_lv_blankhop = 0;
     for (;;) {
         int64_t t0 = now_ms();
