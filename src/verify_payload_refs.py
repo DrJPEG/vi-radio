@@ -5,8 +5,7 @@ The payload's own RWX block was relocated RVA 0xE800000 -> 0xE880000 (delta +0x8
 verify_jumps.py only inspects src/patches.h. This companion covers EVERY other place a
 reference into (or across) the own block can be hard-coded:
 
-  * byte arrays in src/vipatch.c   (RI_BLANK_CODE, RI_BLANK_JMP, IC_NAMES_JMP, IP_SITE_NEW,
-                                    HFR3/HFR4, ...)
+  * byte arrays in src/vipatch.c   (RI_BLANK_CODE, RI_BLANK_JMP, IC_NAMES_JMP, IP_SITE_NEW)
   * generated hex blobs             (src/ri_cave.h, src/iconpick2.h, src/ri_iconhook.h)
   * relocation tables               (src/textfix.h fixup targets)
   * the own-block bootstrap         (src/own_bootstrap.c / .h)
@@ -104,9 +103,6 @@ BLOBS = [
      read_c_array(VIPATCH, "IC_NAMES_JMP"), set()),
     ("vipatch.c IP_SITE_NEW", 0x2402FB0, "game",
      read_c_array(VIPATCH, "IP_SITE_NEW"), set()),
-    ("vipatch.c HFR4", None, "data", read_c_array(VIPATCH, "HFR4"), set()),
-    ("vipatch.c HFR3", None, "data", read_c_array(VIPATCH, "HFR3"), set()),
-    ("vipatch.c WXI", None, "data", read_c_array(VIPATCH, "WXI"), set()),
     # own-block bootstrap (self-relative; base irrelevant, scan absolutes)
     ("own_bootstrap.c BM_BOOTSTRAP", None, "data",
      read_hex(os.path.join(HERE, "own_bootstrap.c"), r"BM_BOOTSTRAP\[256\] = \{(.*?)\};") if False else None,

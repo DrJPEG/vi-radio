@@ -8,7 +8,7 @@ Also verifies that own-block jumps FROM GAME CODE land EXACTLY on known cave ent
 not merely "inside some reservation". Internal jumps within caves are allowed.
 
 HARDENED (own-block relocation):
-  For own-block groups (gCRG, gGY) the blobs were mechanically relocated from the
+  For the own-block group (gCRG) the blobs were mechanically relocated from the
   pre-move layout (git ref 93da15d, own block at 0xE800000) to the new own block
   (0xE880000). This check rebuilds the expected blob from the reference for EVERY
   entry and FAILS if the working-tree blob differs. That catches:
@@ -44,19 +44,14 @@ NEW_OWN_END = 0xE8C0000
 # Exact cave entry points in the own block (from caves.map reservations)
 # These are the ONLY valid targets for jumps FROM GAME CODE into the own block.
 OWN_CAVE_ENTRIES = {
-    # Gyro aim (gGY)
-    0xE880000, 0xE880200, 0xE880400, 0xE880600, 0xE880800,
     # Custom radio (gCRG)
     0xE882000, 0xE8820B0, 0xE8820E0, 0xE882120, 0xE882170, 0xE882200,
     # Custom radio other caves
     0xE882300, 0xE882400, 0xE882800, 0xE882C00, 0xE882C80, 0xE882D00,
-    # Unlock hidden settings
-    0xE884000, 0xE885000, 0xE885200, 0xE886000, 0xE886400, 0xE887F00,
-    0xE888600, 0xE888700,
 }
 
 # Groups that live in the own block and must have all crossing refs correctly transformed
-OWN_BLOCK_GROUPS = {"gCRG", "gGY"}
+OWN_BLOCK_GROUPS = {"gCRG"}
 
 # The relocation delta
 DELTA = 0x80000
@@ -165,7 +160,7 @@ def relocate_blob(ref_hex, ref_rva, cur_rva, delta=DELTA):
     return blob.hex()
 
 def verify_own_block_relocation(entries, ref_groups):
-    """FAIL if any own-block (gCRG/gGY) entry differs from the mechanically relocated reference."""
+    """FAIL if any own-block (gCRG) entry differs from the mechanically relocated reference."""
     errors = []
     for g in sorted(OWN_BLOCK_GROUPS):
         if g not in ref_groups:

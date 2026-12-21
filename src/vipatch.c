@@ -11,13 +11,6 @@
  * 60 FPS here does not need 120 Hz forced: the game's own frame-rate setters are set to 60 (RVA 0x3f73e51, 0x40d2be1),
  * plus the frame-time floor fix. Research: HSgod's ps5-fpsunlocker-gta6 (offsets and how the cap works).
  * Code writes go through the game's page tables and the kernel direct map (code pages are not writable otherwise).
- *
- * FOV (1.6, group on by default): while the game runs and the FOV view cave is in it (payload group "FOV", or an
- * XML FOV / Ultrawide v0.4 entry) it reads /data/vi-radio/fov.txt once a second: fov=<30..400> (third person,
- * percent of tan(FOV/2)); first person comes from the VI-Radio > Camera > First Person FOV row (fpfov_tick, 0 = Off =
- * game setting only; fov_fp in fov.txt is not read any more). A change is written live as two u32 values
- * (RVA 0xE7C7F80 / 0xE7C7F88), 4 bytes each.
- * The FOV cave (fov\fov.asm) uses the method of Kemerd / VIctory-NVIDIA-RT (GPL-3).
  */
 #include <dirent.h>
 #include <signal.h>
@@ -72,7 +65,6 @@ int bm_protect_rwx(pid_t pid, uint64_t addr, uint64_t len);
 #define LOGDIR_   "/data/vi-radio"   /* our log only; stock VI-Patch keeps /data/vi-patch/payload.log */
 #define TITLE     "PPSA38500"
 #define LOCK_PORT 47993   /* standalone: 47991 = stock VI-Patch, 47992 = pssroff.elf */
-#define FPS       60
 
 typedef struct { char pad[45]; char msg[3075]; } notify_t;
 int sceKernelSendNotificationRequest(int, notify_t *, size_t, int);
@@ -247,7 +239,6 @@ static void load_config(int n) {
                        "# First person: R3 + D-pad Right. No clothing: R3 + D-pad Down. Freecam: R3 + D-pad Left.\n"
                        "# Radio: L3 + D-pad Right/Left = next/previous song on Custom.\n"
                        "# Gyro aim: VI-Radio tab > Camera > Gyro Aim (hold L2 on foot, turn the controller); more in gyro.txt.\n"
-                       "# FOV: field of view from fov.txt (third person, fov=150), changed live while you play.\n"
                        "# Radio: music in /data/vi-radio/radio or USB:/radio plays on the Custom station of the radio wheel.\n"
                        "\n\n");
             for (int i = 0; i < n; i++) fprintf(f, "%s=%d\n", GROUPS[i].name, GROUPS[i].def);
@@ -334,50 +325,6 @@ static void log_mixed(uint64_t base, const struct pgroup *g) {
     if (nbad) lg("%s: %d line(s) not original (see above)", g->name, nbad);
 }
 
-/* ------------------------------------------------------------ FOV: /data/vi-radio/fov.txt, applied live */
-#define FOVCFG   DIR_ "/fov.txt"
-#define FOV_S    0xe7c7f80u     /* u32 percent, third person (0 = not set) */
-#define FOV_SFP  0xe7c7f88u     /* u32 percent, first person */
-#define FOV_MIN  30
-#define FOV_MAX  400
-static int keyis(const char *k, const char *w) {   /* case-insensitive prefix match (no strncasecmp import) */
-    for (; *w; k++, w++) {
-        char c = *k; if (c >= 'A' && c <= 'Z') c |= 0x20;   /* fold letters only ('_' | 0x20 broke "fov_fp") */
-        if (c != *w) return 0;
-    }
-    return *k == '=' || *k == ' ' || *k == '	';              /* whole word: "fov" must not match "fov_fp" */
-}
-static int fov_clamp(int v) { return v < FOV_MIN ? FOV_MIN : v > FOV_MAX ? FOV_MAX : v; }
-/* first-person percent for S+8, set by the VI-Radio > Camera > "First Person FOV" row (fpfov_tick, FP-FOV-ROW.md).
-   100 = neutral: the cave leaves the game's own first-person FOV (Settings > Camera > First Person) as it is. */
-static int g_fp_pct = 100;
-static int fov_read(int *tp, int *fp) {
-    FILE *f = fopen(FOVCFG, "r");
-    if (!f) {
-        if ((f = fopen(FOVCFG, "w"))) {
-            fprintf(f, "# VI-Radio third person FOV: percent of the normal view (100 = game), 30 to 400.\n"
-                       "# Save the file and the view changes within about a second while you play.\n"
-                       "# 100 = 80 deg wide, 120 = 90, 150 = 103, 200 = 118, 300 = 137, 400 = 147.\n"
-                       "# First person FOV: the game's own slider (Settings > Camera > First Person), and on top of it\n"
-                       "# Settings > VI-Radio > Camera > First Person FOV (wider range).\n"
-                       "fov=100\n");
-            fclose(f);
-        }
-        *tp = 100; *fp = fov_clamp(g_fp_pct);
-        return 0;
-    }
-    char b[128]; int t = -1, p = -1;
-    while (fgets(b, sizeof b, f)) {
-        char *k = b; while (*k == ' ' || *k == '\t') k++;
-        if (*k == '#') continue;
-        if (keyis(k, "fov") && strchr(k, '=')) t = atoi(strchr(k, '=') + 1);
-    }
-    fclose(f);
-    if (t <= 0) t = 100;
-    p = g_fp_pct;                    /* first person: the VI-Radio row on top of the game's own FOV slider; 100 (row Off) = cave neutral */
-    *tp = fov_clamp(t); *fp = fov_clamp(p);
-    return 0;
-}
 static int g_cave, g_game, g_mem_t, g_mem_p;   /* g_mem = last value written to the game (0 = none) */
 static pid_t g_pid; static uint64_t g_base;
 
@@ -388,15 +335,6 @@ static void ri_ts_diag(const char *line) { lg("%s", line); }
    rc_rd() are defined there. It returns the known-good fixed VA directly (v0.2.0-beta path),
    so the text_store walk (ri_ts_read / ts_debug_lookup) is never called on this fast path. */
 
-static int fov_write(int t, int p) {               /* two u32 writes + read back; 0 = ok */
-    uint32_t vt = (uint32_t)t, vp = (uint32_t)p, ct = 0, cp = 0;
-    if (!g_cave) return -1;
-    int r = phys_rw(g_base + FOV_S, &vt, 4, 1) | phys_rw(g_base + FOV_SFP, &vp, 4, 1);
-    phys_rw(g_base + FOV_S, &ct, 4, 0); phys_rw(g_base + FOV_SFP, &cp, 4, 0);
-    if (r || ct != vt || cp != vp) { lg("FOV: write FAILED (rc %d, read back %u/%u)", r, ct, cp); return -1; }
-    g_mem_t = t; g_mem_p = p;
-    return 0;
-}
 static int64_t now_ms(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
@@ -552,196 +490,22 @@ static int in_own(const struct pgroup *g) {
     return 0;
 }
 
-/* Settings > Camera > VI-Radio > "Third Person Field of View" (our own menu row, group Unlock hidden settings):
-   value v 0..74 -> 30 + 5*v percent (14 = 100 %). While the row is in the game it drives the FOV, fov.txt is ignored. */
-static uint32_t g_own_last = 0xffffffffu;
-/* The game does not keep this (PC) field on PS5: at every launch it comes back as the stock value 2.
-   So the payload keeps the slider value in /data/vi-radio/fovrow.txt and puts it back (14 = 100 % the first time). */
-static uint32_t fovrow_saved(void) {
-    FILE *m = fopen(DIR_ "/fovrow.txt", "r"); int s = 14;
-    if (m) { if (fscanf(m, "%d", &s) != 1) s = 14; fclose(m); }
-    return s < 0 || s > (int)OWN_FOV_MAX ? 14u : (uint32_t)s;
-}
-static void fovrow_save(uint32_t s) { FILE *m = fopen(DIR_ "/fovrow.txt", "w"); if (m) { fprintf(m, "%u\n", s); fclose(m); } }
-__attribute__((unused)) static int ownrows_tick(void) {
-    uint32_t w = 0, v = 0; uint64_t p = 0, obj = 0;
-    if (!g_game || !g_cave) return 0;
-    if (phys_rw(g_base + OWN_FOV_TITLE_RVA, &w, 4, 0) || w != OWN_FOV_TITLE) return 0;
-    if (phys_rw(g_base + 0xE76F510u, &p, 8, 0) || !p || phys_rw(p + 8, &obj, 8, 0) || !obj) return 0;
-    if (phys_rw(obj + OWN_FOV_FIELD, &v, 4, 0)) return 0;
-    uint32_t s = fovrow_saved();
-    if (v == 2 && s != 2) {                              /* stock value from the game: restore the player's value */
-        if (!phys_rw(obj + OWN_FOV_FIELD, &s, 4, 1)) { v = s; if (g_own_last == 0xffffffffu) lg("FOV row: restored %u", s); }
-    }
-    if (v > OWN_FOV_MAX) return 0;
-    if (v != g_own_last) {
-        uint32_t pct = 30 + 5 * v;
-        if (!phys_rw(g_base + FOV_S, &pct, 4, 1)) {
-            if (g_own_last != 0xffffffffu) notify("FOV %u%%", pct);
-            g_own_last = v; g_mem_t = (int)pct; lg("FOV: menu row %u -> third person %u%%", v, pct);
-            if (v != s) fovrow_save(v);
-        }
-    }
-    return 1;
-}
-#define RQ_WEATHER 0xE888600u
-#define RQ_TIME    0xE888604u
-#define RQ_SEASON  0xE888608u
-#define RQ_CYCLE   0xE88860Cu
-#define WFIX_KEY   0xE7C7F00u          /* Weather fix 3.3 state: key byte 0 = re-apply the chapter season next tick */
-#define W_         0xD796A00u
-
-static uint64_t settings_obj(void) {
-    uint64_t p = 0, o = 0;
-    if (phys_rw(g_base + 0xE76F510u, &p, 8, 0) || !p || phys_rw(p + 8, &o, 8, 0)) return 0;
-    return o;
-}
-static int file_exists(const char *f) { FILE *x = fopen(f, "r"); if (x) fclose(x); return x != 0; }
-static void file_touch(const char *f) { FILE *x = fopen(f, "w"); if (x) fclose(x); }
-
 static int row_here(uint32_t rva, uint32_t key) { uint32_t w = 0; return !phys_rw(g_base + rva, &w, 4, 0) && w == key; }
-static int vireq_here(void) {                                     /* site 0x151BF2C = e9 <rel32 to 0xE885000, own block> */
-    uint8_t b[5] = {0}; int32_t rel = 0xE885000 - (0x151BF2C + 5);
-    return !phys_rw(g_base + 0x151BF2Cu, b, 5, 0) && b[0] == 0xE9 && !memcmp(b + 1, &rel, 4);
-}
-static void rq(uint32_t rva, uint32_t v) { phys_rw(g_base + rva, &v, 4, 1); }
-/* first run: the donor fields hold stock values of other settings (0xC60 = 30, 0x854 = ?), so start at 0 once */
-static uint32_t field_u32(uint64_t obj, uint32_t off, const char *init, uint32_t max) {
-    uint32_t v = 0;
-    if (!file_exists(init)) { phys_rw(obj + off, &v, 4, 1); file_touch(init); return 0; }
-    phys_rw(obj + off, &v, 4, 0);
-    if (v > max) { v = max; phys_rw(obj + off, &v, 4, 1); }   /* the slider has no upper limit of its own: snap it back */
-    return v;
-}
 
-/* ---- Weather: 0 normal, 1..13 (see VIP_WEATHER_DESC) */
-static const char *WXN[17] = { "am_sunny", "am_clear", "am_scattered_clouds", "am_clouds", "am_overcast", "am_haze",
-    "am_misty", "am_fog", "am_drizzle", "am_shower", "am_rain", "am_heavyrain", "am_thunder_storm",
-    "am_tropical_storm", "am_hurricane", "hail", "sandstorm" };
-static const uint8_t WXI[17] = { 0x15, 0x13, 0x1a, 0x1b, 0x1f, 0x20, 0x16, 0x18, 0x28, 0x25, 0x24, 0x23, 0x2b, 0x2c, 0x2d, 0x0d, 0x0e };
 static uint32_t joaat_l(const char *s) { uint32_t h = 0; for (; *s; s++) { h += (uint8_t)*s; h += h << 10; h ^= h >> 6; } h += h << 3; h ^= h >> 11; return h + (h << 15); }
-static int wx_index(int v) {
-    uint32_t n = 0, h = joaat_l(WXN[v - 1]), x = 0; uint64_t arr = 0;
-    if (!phys_rw(g_base + W_, &n, 4, 0) && !phys_rw(g_base + W_ + 0x38, &arr, 8, 0) && arr && n && n < 1024)
-        for (uint32_t i = 0; i < n; i++) if (!phys_rw(arr + (uint64_t)i * 0x38, &x, 4, 0) && x == h) return (int)i;
-    return WXI[v - 1] < n ? WXI[v - 1] : -1;
-}
-static uint32_t g_wx_last = 0; static int64_t g_wx_next = 0;
-static void wx_tick(uint64_t obj) {
-    float f = 0;
-    if (!row_here(WXROW_TITLE_RVA, WXROW_TITLE)) return;
-    if (!file_exists("/data/vi-radio/wxrow.init")) { phys_rw(obj + WXROW_FIELD, &f, 4, 1); file_touch("/data/vi-radio/wxrow.init"); }
-    if (phys_rw(obj + WXROW_FIELD, &f, 4, 0)) return;
-    uint32_t v = f < 0.5f ? 0 : f > 16.5f ? 17 : (uint32_t)(f + 0.5f);
-    if (v == 0) { if (g_wx_last) { rq(RQ_WEATHER, 0xFFFFFFFFu); lg("Weather row: released"); } g_wx_last = 0; return; }
-    int idx = wx_index((int)v); if (idx < 0) return;
-    int32_t p = -1; phys_rw(g_base + W_ + 0x34C, &p, 4, 0);
-    if (v != g_wx_last || (p != idx && now_ms() >= g_wx_next)) {  /* new value, or a mission took it: ask again (max every 2 s) */
-        rq(RQ_WEATHER, (uint32_t)idx + 1); g_wx_next = now_ms() + 2000;
-        if (v != g_wx_last) lg("Weather row: %u -> type %d (request)", v, idx);
-    }
-    g_wx_last = v;
-}
 
-/* ---- Time of Day: 0 off, 1..24 = hour (24 = 00:00). Set once per change; the clock keeps running. */
-static uint32_t g_td_last = 0;
-static void td_tick(uint64_t obj) {
-    if (!row_here(TDROW_TITLE_RVA, TDROW_TITLE)) return;
-    uint32_t v = field_u32(obj, TDROW_FIELD, "/data/vi-radio/tdrow.init", 24);
-    if (v > 24) v = 24;
-    if (v && v != g_td_last) { uint32_t h = v % 24; rq(RQ_TIME, h + 1); lg("Time row: %02u:00 (request)", h); }
-    g_td_last = v;
-}
+static int64_t g_wx_next = 0;
 
-/* ---- Season: 0 game (Weather fix), 1 winter, 2 spring, 3 summer, 4 autumn. Held: re-asked when the active pair differs. */
-static const uint32_t SN_SET[4] = { 0x3EAC282Au, 0x6A4FDBC9u, 0x91F6D955u, 0x6C51F409u };
-static const uint32_t SN_CYC[4] = { 0xD74C17E3u, 0x6F9D6D8Au, 0xE402EEEAu, 0xB0F34E0Cu };   /* chapter cycles (Weather fix table) */
-static int season_active(uint32_t *set, uint32_t *cyc) {          /* sets[[0xD7970C8]].hash / .subs[[0xD7970CC]].hash */
-    uint64_t sets = 0, subs = 0; uint32_t si = 0, ci = 0; uint16_t ns = 0, nc = 0;
-    if (phys_rw(g_base + 0xD7970B8u, &sets, 8, 0) || !sets || phys_rw(g_base + 0xD7970C0u, &ns, 2, 0) ||
-        phys_rw(g_base + 0xD7970C8u, &si, 4, 0) || phys_rw(g_base + 0xD7970CCu, &ci, 4, 0) || si >= ns) return 0;
-    if (phys_rw(sets + si * 0x18ull, set, 4, 0) || phys_rw(sets + si * 0x18ull + 8, &subs, 8, 0) ||
-        phys_rw(sets + si * 0x18ull + 0x10, &nc, 2, 0) || !subs || ci >= nc) return 0;
-    return !phys_rw(subs + ci * 0x28ull, cyc, 4, 0);
-}
-static uint32_t g_sn_last = 0, g_sn_save_set = 0, g_sn_save_cyc = 0; static int64_t g_sn_next = 0;
-__attribute__((unused)) static void sn_tick(uint64_t obj, int weatherfix_on) {
-    if (!row_here(SNROW_TITLE_RVA, SNROW_TITLE)) return;
-    uint32_t v = field_u32(obj, SNROW_FIELD, "/data/vi-radio/snrow.init", 4), s = 0, c = 0;
-    if (v > 4) v = 4;
-    int have = season_active(&s, &c);
-    if (v == 0) {
-        if (g_sn_last) {                                            /* release */
-            if (weatherfix_on) { uint8_t z = 0; phys_rw(g_base + WFIX_KEY, &z, 1, 1); lg("Season row: back to the Weather fix"); }
-            else if (g_sn_save_set) { rq(RQ_CYCLE, g_sn_save_cyc); rq(RQ_SEASON, g_sn_save_set); lg("Season row: back to %08x/%08x", g_sn_save_set, g_sn_save_cyc); }
-        }
-        g_sn_last = 0; return;
-    }
-    if (!g_sn_last && have) { g_sn_save_set = s; g_sn_save_cyc = c; }   /* what to restore without the Weather fix */
-    uint32_t ws = SN_SET[v - 1], wc = SN_CYC[v - 1];
-    if (v != g_sn_last || (have && c != wc && now_ms() >= g_sn_next)) {
-        rq(RQ_CYCLE, wc); rq(RQ_SEASON, ws); g_sn_next = now_ms() + 5000;   /* cycle first, set hash last (the trigger) */
-        if (v != g_sn_last) lg("Season row: %u -> %08x/%08x (request)", v, ws, wc);
-    }
-    g_sn_last = v;
-}
+static uint32_t g_sn_save_set = 0, g_sn_save_cyc = 0; static int64_t g_sn_next = 0;
 
-/* Weather / Time of Day are NOT kept between launches (user 2026-11-29). Their donor fields are real game settings the
-   game saves itself, so at every launch: clear them, and for 2 minutes clear them again if the game's saved value comes back. */
-static int64_t g_rows_t0; static uint32_t g_td0; static float g_wx0; static int g_rows_reset;
-static void rows_reset(uint64_t obj) {
-    int64_t t = now_ms(); uint32_t z = 0; float fz = 0, f = 0; uint32_t v = 0;
-    if (!g_rows_reset) {
-        g_rows_reset = 1; g_rows_t0 = t;
-        if (row_here(TDROW_TITLE_RVA, TDROW_TITLE) && !phys_rw(obj + TDROW_FIELD, &g_td0, 4, 0) && g_td0) { phys_rw(obj + TDROW_FIELD, &z, 4, 1); lg("Time row: saved value %u cleared", g_td0); }
-        if (row_here(WXROW_TITLE_RVA, WXROW_TITLE) && !phys_rw(obj + WXROW_FIELD, &g_wx0, 4, 0) && g_wx0 >= 0.5f) { phys_rw(obj + WXROW_FIELD, &fz, 4, 1); lg("Weather row: saved value cleared"); }
-        return;
-    }
-    if (t - g_rows_t0 > 120000) return;
-    if (g_td0 && row_here(TDROW_TITLE_RVA, TDROW_TITLE) && !phys_rw(obj + TDROW_FIELD, &v, 4, 0) && v == g_td0) phys_rw(obj + TDROW_FIELD, &z, 4, 1);
-    if (g_wx0 >= 0.5f && row_here(WXROW_TITLE_RVA, WXROW_TITLE) && !phys_rw(obj + WXROW_FIELD, &f, 4, 0) && f == g_wx0) phys_rw(obj + WXROW_FIELD, &fz, 4, 1);
-}
-static void vip_rows_tick(int weatherfix_on) {
-    uint64_t obj;
-    if (!g_game || !vireq_here() || !(obj = settings_obj())) return;
-    rows_reset(obj);
-    wx_tick(obj); td_tick(obj); (void)weatherfix_on;   /* Season row removed (user 2026-11-29) */
-}
+static int64_t g_rows_t0; static uint32_t g_td0; static float g_wx0;
 
 static int code_is(uint32_t rva, const char *hex) {       /* bytes at rva == hex ? */
     uint8_t want[16], cur[16]; int n = (int)strlen(hex) / 2;
     hexb(hex, want, sizeof want);
     return n <= 16 && !phys_rw(g_base + rva, cur, n, 0) && !memcmp(cur, want, n);
 }
-/* ---- VI-Radio tab ON/OFF rows (own rows, OWNTAB.md W3): value byte in our bss, the game never saves it.
-   First sight: the row shows the patch's current state (vi-radio.txt). Then a change of the row switches the patch live,
-   with live-safe writes: No Vignette = one byte per site (jne -> jno, same target), No Dark Edges = load addresses only. */
-struct vtog { uint32_t title_rva; const char *key; uint32_t val_rva; const struct pline *l; int n; const struct pline *alt; int altn; const char *name; int cfg; };
-static const struct vtog TOG[] = {
-    { OWNTOG_TITLE_0, "vip_no_vignette",   OWNTOG_VAL_0, g3, 2, g3_xml, 2, "No Vignette", 0 },
-    { OWNTOG_TITLE_1, "vip_no_dark_edges", OWNTOG_VAL_1, gD, 5, NULL, 0, "No Dark Edges", 0 },
-    { OWNTOG_TITLE_2, "vip_no_dof",        OWNTOG_VAL_2, g4, 1, NULL, 0, "No depth of field", 0 },
-    { OWNTOG_TITLE_3, "vip_no_lens_flare", OWNTOG_VAL_3, gL, 3, NULL, 0, "No lens flare", 0 },
-    { OWNTOG_TITLE_4, "vip_uncensored",    OWNTOG_VAL_4, gU, 1, NULL, 0, "Uncensored", 0 },
-    { OWNTOG_TITLE_7, "vip_no_motion_blur", OWNTOG_VAL_7, gMB, 2, NULL, 0, "No Motion Blur", 0 },
-    { OWNTOG_TITLE_8, "vip_no_bloom",       OWNTOG_VAL_8, gNB, 2, NULL, 0, "No Bloom", 0 },
-    { OWNTOG_TITLE_17, "vip_no_cam_shake",  OWNTOG_VAL_17, gCS, 3, NULL, 0, "No Camera Shake", 0 },
-    { OWNTOG_TITLE_11, "vip_gyro",         OWNTOG_VAL_11, gGY + 1, 5, NULL, 0, "Gyro aim", 0 },   /* code + site only (constants: gy_tick) */
-    { OWNTOG_TITLE_6, "vip_skip_logos",    OWNTOG_VAL_6, g5, 2, NULL, 0, "Skip intro logos", 1 },   /* start only: saved to vi-radio.txt */
-};
-#define NTOG (int)(sizeof TOG / sizeof TOG[0])
-static int g_tog_last[16] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
-static int lines_state(const struct pline *l, int n) { struct pgroup g = { "", 0, n, l }; return group_state(g_base, &g); }
-static int lines_write(const struct pline *l, int n, int on) {
-    static uint8_t b[2048], c[2048];             /* as apply_group: gyro code lines are 512 B (256 corrupted them) */
-    for (int k = 0; k < n; k++) if (l[k].n > (int)sizeof b) return -1;   /* nothing written if a line can't fit */
-    for (int k = 0; k < n; k++) {
-        int i = on ? k : n - 1 - k;              /* on: caves/data first, jump last; off: jump back first */
-        hexb(on ? l[i].new_ : l[i].orig, b, sizeof b);
-        if (phys_rw(g_base + l[i].rva, b, l[i].n, 1) || phys_rw(g_base + l[i].rva, c, l[i].n, 0) || memcmp(b, c, l[i].n)) return -1;
-    }
-    return 0;
-}
+
 static int cfg_index(const char *name) { for (int i = 0; i < (int)(sizeof GROUPS / sizeof GROUPS[0]); i++) if (!strcmp(GROUPS[i].name, name)) return i; return -1; }
 static int nocase_n(const char *a, const char *b, size_t n) {   /* no strncasecmp import on the PS5 */
     for (size_t i = 0; i < n; i++) { char x = a[i], y = b[i]; if (x >= 'A' && x <= 'Z') x |= 0x20; if (y >= 'A' && y <= 'Z') y |= 0x20; if (x != y || !x) return 0; }
@@ -769,564 +533,8 @@ static int cfg_set(const char *name, int v) {
     fwrite(out, 1, o, f); fclose(f);
     return 0;
 }
-/* No Bloom and No lens flare share gL's line 3 (0xa727e9, forces the modifier slot's apply path). It stays in while
-   either of the two is on and goes back only when both are off. */
-static int nb_force(int want) {
-    const struct pline *f = &gL[2];
-    int fst = lines_state(f, 1);
-    if (want) return fst == S_DONE ? 0 : fst == S_ORIG ? lines_write(f, 1, 1) : -1;
-    int keep = lines_state(gL, 2) == S_DONE || lines_state(gNB, 2) == S_DONE;   /* the other patch still on */
-    return keep || fst == S_ORIG ? 0 : lines_write(f, 1, 0);
-}
-static void tog_tick(void) {
-    for (int i = 0; i < NTOG; i++) {
-        const struct vtog *t = &TOG[i];
-        if (!row_here(t->title_rva, joaat_l(t->key))) { g_tog_last[i] = -1; continue; }
-        if (t->cfg) {                                                          /* start-only patch: the row = vi-radio.txt */
-            int gi = cfg_index(t->name); if (gi < 0) continue;
-            uint8_t v = 0;
-            if (g_tog_last[i] < 0) { v = (uint8_t)g_on[gi]; phys_rw(g_base + t->val_rva, &v, 1, 1); g_tog_last[i] = g_on[gi]; continue; }
-            if (phys_rw(g_base + t->val_rva, &v, 1, 0) || (v != 0) == g_tog_last[i]) continue;
-            g_tog_last[i] = v != 0; g_on[gi] = v != 0;
-            int r = cfg_set(t->name, v != 0);
-            lg("%s row: %s from the next start%s", t->name, v ? "on" : "off", r ? " (vi-radio.txt NOT written)" : "");
-            if (!r) notify("%s %s (next start)", t->name, v ? "on" : "off");
-            continue;
-        }
-        int st = lines_state(t->l, t->n), on = st == S_DONE;
-        if (t->l == gL && st != S_DONE && lines_state(gL, 2) == S_ORIG) st = S_ORIG;          /* only the shared force line is in */
-        if (t->alt && lines_state(t->alt, t->altn) == S_DONE) on = 1;          /* vi-radio.txt form of the patch */
-        uint8_t v = 0;
-        if (g_tog_last[i] < 0) { v = (uint8_t)on; phys_rw(g_base + t->val_rva, &v, 1, 1); g_tog_last[i] = on; continue; }
-        if (phys_rw(g_base + t->val_rva, &v, 1, 0)) continue;
-        int want = v != 0;
-        if (want == g_tog_last[i]) continue;
-        g_tog_last[i] = want;
-        if (want == on) continue;
-        int r;
-        if (want && t->l == gNB) r = st == S_ORIG ? (nb_force(1) || lines_write(t->l, t->n, 1)) : -1;   /* force line before the slot call */
-        else if (want && t->l == gL) r = st == S_ORIG ? lines_write(gL, 2, 1) | nb_force(1) : -1;
-        else if (want) r = st == S_ORIG ? lines_write(t->l, t->n, 1) : -1;
-        else if (t->l == gNB && st == S_DONE) r = lines_write(t->l, t->n, 0) | nb_force(0);
-        else if (t->l == gL && st == S_DONE) r = lines_write(gL, 2, 0) | nb_force(0);
-        else if (st == S_DONE) r = lines_write(t->l, t->n, 0);
-        else r = lines_write(t->alt, t->altn, 0);                             /* vi-radio.txt form: back to the originals */
-        lg("%s row: %s%s", t->name, want ? "on" : "off", r ? " (FAILED: bytes not as expected)" : "");
-        if (!r) {
-            notify("%s %s", t->name, want ? "on" : "off");
-            int gi = cfg_index(t->name);                                         /* keep it for the next start too */
-            if (gi >= 0 && g_on[gi] != want) { g_on[gi] = want; if (cfg_set(t->name, want)) lg("  vi-radio.txt NOT written"); }
-        }
-    }
-}
-/* ---- Ultrawide row (0 off, 1 = 21:9, 2 = 32:9), switched live. The aspect is an immediate in the UW cave (two copies);
-   the shared projection hook 0x196C03C is pointed at the UW cave or back at the FOV cave (rel32 only = live safe).
-   Only the first switch-on of a session installs the cave (not running yet) and the 8-byte site 0xA7A30C. Off = 16:9 (neutral). */
-#define UW_CAVE  0x8F6A220u
-#define FOV_HOOK 0x8F6A2C1u
-#define UW_SITE  0x196C03Cu
-static const uint32_t UW_ASP[3] = { 0x3FE38E39u, 0x40155555u, 0x40638E39u };   /* 16:9, 21:9 (2.333), 32:9 (3.556) */
-static int g_uw_last = -1;
-static int32_t rel5(uint32_t site, uint32_t to) { return (int32_t)(to - (site + 5)); }
-static void uw_tick(void) {
-    if (!row_here(OWNTOG_TITLE_5, joaat_l("vip_ultrawide"))) { g_uw_last = -1; return; }
-    uint8_t s[8]; int32_t rel = 0; uint32_t imm = 0, v = 0;
-    if (phys_rw(g_base + UW_SITE, s, 8, 0) || phys_rw(g_base + UW_CAVE + 0x11, &imm, 4, 0)) return;
-    memcpy(&rel, s + 1, 4);
-    int to_uw = s[0] == 0xE9 && rel == rel5(UW_SITE, UW_CAVE);
-    int cur = to_uw ? (imm == UW_ASP[2] ? 2 : imm == UW_ASP[1] ? 1 : 0) : 0;
-    if (g_uw_last < 0) { v = (uint32_t)cur; phys_rw(g_base + OWNTOG_VAL_5, &v, 4, 1); g_uw_last = cur; return; }
-    if (phys_rw(g_base + OWNTOG_VAL_5, &v, 4, 0)) return;
-    if (v > 2) { v = 2; phys_rw(g_base + OWNTOG_VAL_5, &v, 4, 1); }
-    if ((int)v == g_uw_last) return;
-    g_uw_last = (int)v;
-    if ((int)v == cur) return;
-    int r = 0; uint32_t a = UW_ASP[v];
-    if (v) {
-        if (lines_state(&gW21[0], 1) == S_ORIG) r |= lines_write(&gW21[0], 1, 1);          /* cave (not running yet) */
-        r |= phys_rw(g_base + UW_CAVE + 0x11, &a, 4, 1) | phys_rw(g_base + UW_CAVE + 0x3F, &a, 4, 1);
-        if (lines_state(&gW21[2], 1) == S_ORIG) r |= lines_write(&gW21[2], 1, 1);          /* aspect site 0xA7A30C, once */
-        if (!to_uw) {
-            if (s[0] == 0xE9) { int32_t nr = rel5(UW_SITE, UW_CAVE); r |= phys_rw(g_base + UW_SITE + 1, &nr, 4, 1); }
-            else r |= lines_write(&gW21[1], 1, 1);
-        }
-    } else {
-        r |= phys_rw(g_base + UW_CAVE + 0x11, &a, 4, 1) | phys_rw(g_base + UW_CAVE + 0x3F, &a, 4, 1);   /* 16:9 = neutral */
-        if (lines_state(gV, 2) == S_DONE) { int32_t nr = rel5(UW_SITE, FOV_HOOK); r |= phys_rw(g_base + UW_SITE + 1, &nr, 4, 1); }
-        else r |= lines_write(&gW21[1], 1, 0);
-    }
-    static const char *UWN[3] = { "off", "21:9", "32:9" };
-    lg("Ultrawide row: %s%s", UWN[v], r ? " (FAILED)" : "");
-    if (!r) {
-        notify("Ultrawide %s", UWN[v]);
-        int i21 = cfg_index("Ultrawide 21:9"), i32 = cfg_index("Ultrawide 32:9");   /* keep it for the next start too */
-        if (i21 >= 0 && g_on[i21] != (v == 1)) { g_on[i21] = v == 1; cfg_set("Ultrawide 21:9", v == 1); }
-        if (i32 >= 0 && g_on[i32] != (v == 2)) { g_on[i32] = v == 2; cfg_set("Ultrawide 32:9", v == 2); }
-    }
-}
-/* ---- VI-Radio > Camera > "First Person FOV" (own uint row 0..74, value u32 in our bss, the game never saves it; FP-FOV-ROW.md).
-   0 = Off: S+8 = 100, the FOV cave leaves the first-person view alone, only the game's own First Person > Field of View
-   setting counts. 1..74 -> 30 + 5*v percent (14 = 100 %, 35..400 %), the same mapping as the old third-person row.
-   The cave multiplies tan(FOV/2) of the FINAL first-person camera FOV, i.e. after the game applied its own slider, so the
-   two stack (game slider = base, row = zoom on top) and nobody writes the other's value: they cannot fight.
-   The value is kept in /data/vi-radio/fpfovrow.txt (no file = 0 = Off) and put back into the row at first sight. */
-#define FPFOV_MAX  74u
-#define FPFOV_FILE DIR_ "/fpfovrow.txt"
-#define GAME_FPFOV     0x8ECu          /* settings obj+0x8EC: game's MO_FPS_FOV (uint 0..20, default 13), read only, for the log */
-#define GAME_FPFOV_VEH 0x8F0u          /* obj+0x8F0: MO_FPS_VEH_FOV (uint 0..20, default 10), read only */
-static int g_fpfov_last = -1;
-static uint32_t fpfov_saved(void) {
-    FILE *m = fopen(FPFOV_FILE, "r"); int s = 0;
-    if (m) { if (fscanf(m, "%d", &s) != 1) s = 0; fclose(m); }
-    return s < 0 || s > (int)FPFOV_MAX ? 0u : (uint32_t)s;
-}
-static void fpfov_save(uint32_t s) { FILE *m = fopen(FPFOV_FILE, "w"); if (m) { fprintf(m, "%u\n", s); fclose(m); } }
-static void fpfov_log(const char *what, uint32_t v) {
-    uint64_t obj = settings_obj(); uint32_t gf = 0xffffffffu, gv = 0xffffffffu;
-    if (obj) { phys_rw(obj + GAME_FPFOV, &gf, 4, 0); phys_rw(obj + GAME_FPFOV_VEH, &gv, 4, 0); }
-    if (v) lg("First person FOV row: %s %u -> %u%% on top of the game setting (game FP FOV %d, vehicle %d)", what, v, 30 + 5 * v, (int)gf, (int)gv);
-    else lg("First person FOV row: %s Off -> game setting only (game FP FOV %d, vehicle %d)", what, (int)gf, (int)gv);
-}
-static void fpfov_tick(void) {
-    if (!g_game || !row_here(OWNTOG_TITLE_9, joaat_l("vip_fp_fov"))) { g_fpfov_last = -1; g_fp_pct = 100; return; }
-    uint32_t v = 0;
-    if (g_fpfov_last < 0) {                                   /* first sight this launch: the saved value into the row */
-        v = fpfov_saved();
-        if (phys_rw(g_base + OWNTOG_VAL_9, &v, 4, 1)) return;
-        g_fpfov_last = (int)v; g_fp_pct = v ? (int)(30 + 5 * v) : 100;
-        fpfov_log("restored", v);
-        return;
-    }
-    if (phys_rw(g_base + OWNTOG_VAL_9, &v, 4, 0)) return;
-    if (v > FPFOV_MAX) { v = FPFOV_MAX; phys_rw(g_base + OWNTOG_VAL_9, &v, 4, 1); }
-    if ((int)v == g_fpfov_last) return;
-    g_fpfov_last = (int)v; g_fp_pct = v ? (int)(30 + 5 * v) : 100;
-    fpfov_save(v);
-    fpfov_log("set", v);
-    if (v) notify("First person FOV %u%%", 30 + 5 * v); else notify("First person FOV off (game setting)");
-}
-/* No Motion Blur: gMB only stops the settings loader, which ran at boot, so the two strength floats it wrote
-   (3rd person, first person) are zeroed here while the patch is on and given back when it goes off. */
-#define MB_STR 0xC62C408u
-static float g_mb_save[2]; static int g_mb_saved, g_mb_on = -1;
-static void mb_tick(void) {
-    float f[2], z[2] = { 0.0f, 0.0f };
-    int on = lines_state(gMB, 2) == S_DONE;
-    if (phys_rw(g_base + MB_STR, f, 8, 0)) return;
-    if (on && (f[0] != 0.0f || f[1] != 0.0f)) {
-        if (!g_mb_saved) { memcpy(g_mb_save, f, 8); g_mb_saved = 1; }
-        phys_rw(g_base + MB_STR, z, 8, 1);
-    } else if (!on && g_mb_on == 1 && f[0] == 0.0f && f[1] == 0.0f) {
-        float d[2] = { 0.2f, 0.2f };                         /* visualsettings default when nothing was saved */
-        phys_rw(g_base + MB_STR, g_mb_saved ? g_mb_save : d, 8, 1);
-        g_mb_saved = 0;
-    }
-    g_mb_on = on;
-}
-/* 120 Hz output without PS Patch System: the same method as PS Patch System (illusionyy, Apache-2.0,
-   host/shellcode/user_videoout_120hz.cpp): sceVideoOutOpen is hooked, then IsOutputSupported / ConfigureOutput(handle, 15).
-   Nothing else changes (like PS Patch System "120 Hz forced"). Freeze-at-launch + GOT slot route: HSgod's research. Late call (the system resets the output during startup,
-   a later call sticks): timing idea from Swordpdf/ps5-mvfg (GPL-3.0), no code taken. */
-#define HZ_GOT  0xA3EAA00u          /* GOT slot: sceVideoOutOpen */
-#define HZ_CAVE 0x8F6BE00u
-#define HZ_GOTRB 0xA3EAA28u         /* GOT slot: sceVideoOutRegisterBuffers2 */
-#define HZ_GOTSF 0xA3EAAB8u         /* GOT slot: sceVideoOutSetFlipRate (its recalculation resets the output to 60 Hz) */
-#define HZ_S    0xE7C7E80u          /* bss: real, isp, cfg (u64), stat, r1, r2, handle (u32) */
-static int g_hz_state, g_pad_state, g_hz_arms; static int64_t g_hz_t0; static uint32_t g_hz_nre;
-static int hz_wanted(void) { int gi = cfg_index("120 Hz"); return gi >= 0 && g_on[gi]; }
-/* called right after the game appeared, with the game stopped (SIGSTOP); resumes it briefly while libs load */
-static void hz_install(pid_t pid) {
-    uint64_t base = 0; uint32_t h = 0; intptr_t op = 0, isp = 0, cfg = 0, rb = 0, sf = 0; uint64_t slot = 0;
-    for (int t = 0; t < 600; t++) {
-        if (!base) base = eboot_base(pid);
-        if (base && !g_cr3) g_cr3 = proc_cr3(pid);
-        if (g_cr3) { int pri = phys_rw_init(pid); blg("hz_install: phys_rw_init rc=%d", pri); lg("hz_install: phys_rw_init rc=%d", pri); }
-        if (base && g_cr3 && !kernel_dynlib_handle(pid, "libSceVideoOut.sprx", &h) && h) {
-            op = kernel_dynlib_dlsym(pid, h, "sceVideoOutOpen");
-            isp = kernel_dynlib_dlsym(pid, h, "sceVideoOutIsOutputSupported");
-            cfg = kernel_dynlib_dlsym(pid, h, "sceVideoOutConfigureOutput");
-            rb = kernel_dynlib_dlsym(pid, h, "sceVideoOutRegisterBuffers2");
-            sf = kernel_dynlib_dlsym(pid, h, "sceVideoOutSetFlipRate");
-            if (op && isp && cfg && !phys_rw(base + HZ_GOT, &slot, 8, 0) && slot) break;
-        }
-        kill(pid, SIGCONT); usleep(5000); kill(pid, SIGSTOP);
-    }
-    if (!base || !op || !isp || !cfg || !slot) { lg("120 Hz: libSceVideoOut not ready (base %llx open %llx slot %llx)", (unsigned long long)base, (unsigned long long)op, (unsigned long long)slot); return; }
-    g_base = base;
-    uint64_t cave = base + HZ_CAVE;
-    if (slot == cave) { lg("120 Hz: hook already in"); return; }
-    if (slot != (uint64_t)op) { lg("120 Hz: Open slot %llx is not libSceVideoOut %llx (other tool?): not touched", (unsigned long long)slot, (unsigned long long)op); return; }
-    uint64_t v[3] = { slot, (uint64_t)isp, (uint64_t)cfg }; uint32_t z[4] = { 0, 0, 0, 0 }; uint64_t chk = 0;
-    int st = lines_state(gHZ, 1);
-    if (st != S_ORIG && st != S_DONE) { lg("120 Hz: cave area not free (state %d)", st); return; }
-    if ((st == S_ORIG && lines_write(gHZ, 1, 1)) || phys_rw(base + HZ_S, v, 24, 1) || phys_rw(base + HZ_S + 24, z, 16, 1)) { lg("120 Hz: cave/bss write failed"); return; }
-    uint64_t zz[3] = { 0, 0, 0 }; phys_rw(base + HZ_S + 0x28, zz, 24, 1);      /* rb, sf, re-apply counters */
-    /* the game resets the output to 60 Hz when it recalculates its flip rate: re-apply 120 Hz after these two calls */
-    static const struct { uint32_t got, ent, bss; const char *nm; } RE[2] = { { HZ_GOTRB, 0x90, 0x28, "RegisterBuffers2" }, { HZ_GOTSF, 0xa0, 0x30, "SetFlipRate" } };
-    intptr_t fn[2] = { rb, sf };
-    for (int i = 0; i < 0; i++) {   /* re-apply hooks OFF: re-configuring after SetFlipRate/RegisterBuffers2 made RegisterBuffers2 fail (crash 0x851E0E2) */
-        uint64_t sv = 0, ent = cave + RE[i].ent, real = (uint64_t)fn[i];
-        if (!fn[i] || phys_rw(base + RE[i].got, &sv, 8, 0) || sv != real) { lg("120 Hz: %s slot %llx is not libSceVideoOut %llx: not hooked", RE[i].nm, (unsigned long long)sv, (unsigned long long)real); continue; }
-        if (phys_rw(base + HZ_S + RE[i].bss, &real, 8, 1) || phys_rw(base + RE[i].got, &ent, 8, 1)) lg("120 Hz: %s hook write failed", RE[i].nm);
-        else lg("120 Hz: %s hooked (120 Hz applied again after it)", RE[i].nm);
-    }
-    if (phys_rw(base + HZ_GOT, &cave, 8, 1) || phys_rw(base + HZ_GOT, &chk, 8, 0) || chk != cave) { lg("120 Hz: GOT write failed"); return; }
-    lg("120 Hz: Open hooked before the game opened VideoOut (open %llx isp %llx cfg %llx)", (unsigned long long)op, (unsigned long long)isp, (unsigned long long)cfg);
-}
-/* ---- ShellCore HFR: port of PS Patch System (illusionyy, Apache-2.0): patch/patch_shellcore.c patchShellcore() +
-   patchGetAppInfoSfo(), host/shellcode/shellcore_attribute.cpp enableHFR(), shared/shellcore_attr.h, shared/dynlib.h.
-   Without it SceShellUI puts the app back to its default 60 Hz mode right after the game's ConfigureOutput(15):
-   ShellCore's app info must say the app allows HFR / VRR. PS Patch System does it for every app; here only PPSA38500.
-   Same steps: stop SceShellCore, make its main module RWX, use its .eh_frame as code cave, redirect the GetAppInfo call
-   (found with PS Patch System's ps5 patterns) to a hook that calls the original then sets ATTRIBUTE3 kHFR | kVRR.
-   Lasts until reboot. Hook source: runs/hz120/hfr.asm. */
-typedef struct {                       /* shared/dynlib.h dynlib_obj_t (PS5) */
-    unsigned long next, path, unknown0[2]; unsigned int refcount; unsigned long handle;
-    unsigned long mapbase, mapsize, textsize, database, datasize, unknown1, unknown1size, entry, unknown2, vaddrbase;
-    unsigned int tlsindex; unsigned long tlsinit, tlsinitsize, tlssize, tlsoffset, tlsalign, pltgot, unknown3[6], init, fini;
-    unsigned long eh_frame_hdr, eh_frame_hdr_size, eh_frame, eh_frame_size; int status, flags;
-    unsigned long unknown4[5], dynsec, unknown5[6];
-} sc_obj_t;
-static int sc_dynlib_obj(pid_t pid, unsigned long handle, sc_obj_t *o) {   /* shared/dynlib.c: proc + 0x3e8 = object list */
-    intptr_t kproc = kernel_get_proc(pid); unsigned long k = 0;
-    if (!kproc || kernel_copyout(kproc + 0x3e8, &k, 8) < 0) return -1;
-    for (int n = 0; k && n < 512; n++) {
-        if (kernel_copyout((intptr_t)k, o, sizeof *o) < 0) return -1;
-        if (o->handle == handle) return 0;
-        k = o->next;
-    }
-    return -1;
-}
-static int sc_match(const uint8_t *m, const char *pat) {      /* "e8 ? ? ..." , ? = any byte */
-    for (const char *p = pat; *p; ) {
-        while (*p == ' ') p++;
-        if (!*p) break;
-        if (*p == '?') { p++; m++; continue; }
-        unsigned v; if (sscanf(p, "%2x", &v) != 1 || *m != (uint8_t)v) return 0;
-        p += 2; m++;
-    }
-    return 1;
-}
-static uintptr_t sc_scan(pid_t pid, uintptr_t start, size_t size, const char *pat, size_t off) {   /* memory.c pid_chunk_scan */
-    static uint8_t mem[8192];
-    size_t plen = 0;
-    for (const char *p = pat; *p; p++) if (*p != ' ' && (p == pat || p[-1] == ' ')) plen++;
-    for (size_t i = 0; i + sizeof mem <= size; i += sizeof mem) {
-        if (kernel_proc_copyout(pid, (intptr_t)(start + i), mem, sizeof mem)) continue;
-        for (size_t j = 0; j + plen <= sizeof mem; j++) if (sc_match(mem + j, pat)) return start + i + j + off;
-    }
-    return 0;
-}
-static const uint8_t HFR4[] = { 0x53, 0x41, 0x54, 0x41, 0x55, 0x48, 0x89, 0xfb, 0x49, 0x89, 0xcc, 0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xff, 0xd0, 0x41, 0x89, 0xc5, 0x48, 0x85, 0xdb, 0x74, 0x27, 0x4d, 0x85, 0xe4, 0x74, 0x22, 0x48, 0xb8, 0x50, 0x50, 0x53, 0x41, 0x33, 0x38, 0x35, 0x30, 0x48, 0x39, 0x03, 0x75, 0x13, 0x66, 0x83, 0x7b, 0x08, 0x30, 0x75, 0x0c, 0x41, 0x81, 0x8c, 0x24, 0xef, 0xbe, 0xad, 0x7e, 0x40, 0x00, 0x04, 0x00, 0x44, 0x89, 0xe8, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0xc3 };   /* GetAppInfo(title, p2, p3, pInfo): fw 9.00+ */
-static const uint8_t HFR3[] = { 0x53, 0x41, 0x54, 0x41, 0x55, 0x48, 0x89, 0xfb, 0x49, 0x89, 0xd4, 0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xff, 0xd0, 0x41, 0x89, 0xc5, 0x48, 0x85, 0xdb, 0x74, 0x27, 0x4d, 0x85, 0xe4, 0x74, 0x22, 0x48, 0xb8, 0x50, 0x50, 0x53, 0x41, 0x33, 0x38, 0x35, 0x30, 0x48, 0x39, 0x03, 0x75, 0x13, 0x66, 0x83, 0x7b, 0x08, 0x30, 0x75, 0x0c, 0x41, 0x81, 0x8c, 0x24, 0xef, 0xbe, 0xad, 0x7e, 0x40, 0x00, 0x04, 0x00, 0x44, 0x89, 0xe8, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0xc3 };   /* GetAppInfo(title, p2, pInfo) */
-static void hfr_shellcore(void) {
-    static const struct { const char *pat; size_t off; } PAT[] = {    /* patch_shellcore.c ps5_patterns */
-        { "e8 ? ? ? ? 48 8b 85 ? ? ? ? 4c 89 ? ? 89 ? 48 8b 70 10 e8 ? ? ? ?", 22 },             /* 4.00-6.00 & 8.00 */
-        { "49 8b 76 10 4c 89 ef 4c 89 e2 e8 ? ? ? ? 85 c0 0f 89", 10 },                          /* 7.00 */
-        { "48 8b 85 ? ? ? ? 48 8d 75 ? 4c 89 ef 4c 89 ? 48 8b 50 10 e8 ? ? ? ? 41 89 ?", 21 },   /* 9.00+ - 10.00+ */
-        { "49 8b 55 10 48 8b bd ? ? ? ? 48 8d 75 ? 4c 89 e1 e8 ? ? ? ? 41 89 c6", 18 },          /* 11.00+ */
-        { "49 8b 55 10 48 8b bd ? ? ? ? 48 8b 8d ? ? ? ? 48 8d 75 ? e8 ? ? ? ? 41 89 c6", 22 },  /* 12.00+ */
-    };
-    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0 }; size_t sz = 0; uint8_t *buf, *p; pid_t sc = -1;
-    if (sysctl(mib, 4, NULL, &sz, NULL, 0) || !(buf = malloc(sz))) return;
-    if (!sysctl(mib, 4, buf, &sz, NULL, 0))
-        for (p = buf; p < buf + sz;) {
-            struct kinfo_proc *ki = (struct kinfo_proc *)p;
-            if (ki->ki_structsize <= 0) break;
-            p += ki->ki_structsize;
-            if (!strcmp(ki->ki_comm, "SceShellCore")) { sc = ki->ki_pid; break; }
-        }
-    free(buf);
-    if (sc < 0) { lg("HFR: SceShellCore not found"); return; }
-    sc_obj_t o; memset(&o, 0, sizeof o);
-    if (sc_dynlib_obj(sc, 0, &o) || !o.mapbase || !o.mapsize || !o.eh_frame || o.eh_frame_size < 0x100) { lg("HFR: ShellCore module info not read"); return; }
-    uint32_t fw = kernel_get_fw_version() >> 16;                     /* shellcore_attribute.cpp get_ps5_attr() */
-    uint32_t attr = (fw >= 0x100 && fw <= 0x1060) ? 0x26c : (fw >= 0x1100 && fw <= 0x1300) ? 0x1f4 : 0x214;
-    if (kill(sc, SIGSTOP)) { lg("HFR: could not stop SceShellCore"); return; }
-    int prot = kernel_mprotect(sc, (intptr_t)o.mapbase, o.mapsize, 7);   /* PROT_READ | PROT_WRITE | PROT_EXEC, like patchShellcore() */
-    uintptr_t site = 0; int idx = -1;
-    for (int i = 0; i < (int)(sizeof PAT / sizeof PAT[0]) && !site; i++) if ((site = sc_scan(sc, o.mapbase, o.mapsize, PAT[i].pat, PAT[i].off))) idx = i;
-    uint8_t c[5] = { 0 }; int32_t rel = 0;
-    if (!site || kernel_proc_copyout(sc, (intptr_t)site, c, 5) || c[0] != 0xe8) {
-        lg("HFR: GetAppInfo call not found (mprotect %d, site %llx) - nothing written", prot, (unsigned long long)site);
-        kill(sc, SIGCONT); return;
-    }
-    memcpy(&rel, c + 1, 4);
-    uintptr_t orig = site + 5 + (intptr_t)rel, ehe = o.eh_frame + o.eh_frame_size;
-    if (orig >= o.eh_frame && orig < ehe) { lg("HFR: GetAppInfo call already hooked (PS Patch System or earlier run): left alone"); kill(sc, SIGCONT); return; }
-    if (orig < o.mapbase || orig >= o.mapbase + o.mapsize) { lg("HFR: GetAppInfo call goes outside ShellCore (%llx): other tool, left alone", (unsigned long long)orig); kill(sc, SIGCONT); return; }
-    int is_new = idx > 1;                                            /* patchGetAppInfoSfo: is_new_fw_ps5 = idx > 1 -> Hook2 (pInfo = arg 4) */
-    uint8_t cave[sizeof HFR4]; memcpy(cave, is_new ? HFR4 : HFR3, sizeof cave);
-    uint64_t o64 = orig; uint32_t a3 = attr + 8;                     /* struct attr: ATTRIBUTE3 is the third u32 */
-    memcpy(cave + 13, &o64, 8); memcpy(cave + 62, &a3, 4);
-    uintptr_t at = (ehe - 0x80) & ~(uintptr_t)0xf;                   /* end of .eh_frame (PS Patch System's own frame starts at the beginning) */
-    int64_t d = (int64_t)at - (int64_t)(site + 5);
-    uint8_t chk[sizeof cave];
-    if (at < o.eh_frame || d > 0x7fffffff || d < -0x80000000LL || kernel_proc_copyin(sc, cave, (intptr_t)at, sizeof cave) ||
-        kernel_proc_copyout(sc, (intptr_t)at, chk, sizeof chk) || memcmp(chk, cave, sizeof cave)) {
-        lg("HFR: cave write failed at %llx", (unsigned long long)at); kill(sc, SIGCONT); return;
-    }
-    int32_t nrel = (int32_t)d, back = 0;
-    if (kernel_proc_copyin(sc, &nrel, (intptr_t)(site + 1), 4) || kernel_proc_copyout(sc, (intptr_t)(site + 1), &back, 4) || back != nrel) {
-        lg("HFR: call write failed at %llx", (unsigned long long)site); kill(sc, SIGCONT); return;
-    }
-    kill(sc, SIGCONT);
-    lg("HFR: ShellCore GetAppInfo hooked (pattern %d, site %llx, orig %llx, cave %llx, attr 0x%x, fw %x, mprotect %d)",
-       idx, (unsigned long long)site, (unsigned long long)orig, (unsigned long long)at, attr, fw, prot);
-}
-/* 120 Hz + 60 FPS pacing (issue #111: flicker on a PS5 Pro): with frame lock auto the game shows each frame for
-   60 / fps refreshes (0x44A326D, clamp 1..4; two more copies). Our 60 FPS sets fps = 60, so at 120 Hz that is 1 refresh
-   and frames are shown for uneven times. Like HSgod's payload (ps5-fpsunlocker-gta6, built-in 120 Hz) the 60 / 61
-   constants become 120 / 121 while 120 Hz is on: 120 / 60 = 2 refreshes = even 60 FPS. Only with 60 FPS (40 FPS uses its
-   own fixed lock); never when 120 Hz did not come on (60 FPS would become 30). */
-static const struct pline gHZK[] = {
-    { 0x44A326E, 1, "3c", "78" }, { 0x44A3288, 1, "3d", "79" },
-    { 0x851C81E, 1, "3c", "78" }, { 0x851C838, 1, "3d", "79" },
-    { 0x852228C, 1, "3c", "78" }, { 0x85222A7, 1, "3d", "79" },
-};
-#define FRAMELOCK 0xE7BBB08u        /* u8 requested frame lock, 0xFF = auto: writing it makes the game redo SetFlipRate */
-static void hz_pacing(void) {
-    int g60 = cfg_index("60 FPS"), g40 = cfg_index("40 FPS");
-    if (g60 < 0 || !g_on[g60] || (g40 >= 0 && g_on[g40])) { lg("120 Hz pacing: left stock (60 FPS not the active cap)"); return; }
-    int st = lines_state(gHZK, 6);
-    if (st != S_DONE) {
-        if (st != S_ORIG) { lg("120 Hz pacing: SKIPPED (bytes not 01.002.001 originals)"); return; }
-        if (lines_write(gHZK, 6, 1)) { lg("120 Hz pacing: write FAILED"); return; }
-    }
-    /* the byte holds the interval the game already picked (1 with the old constants): set it back to auto (0xFF, like
-       HSgod's SetFlipRate recalculation) so the game picks again with 120 -> 2 (console 2026-12-01: 0x01 -> 0x02) */
-    uint8_t lock = 0, ff = 0xFF;
-    phys_rw(g_base + FRAMELOCK, &lock, 1, 0);
-    phys_rw(g_base + FRAMELOCK, &ff, 1, 1);
-    lg("120 Hz pacing: each 60 FPS frame on 2 refreshes (frame lock was 0x%02x, set to auto)", lock);
-}
-static void hz_tick(void) {
-    if (!hz_wanted() || g_hz_state > 2) return;
-    if (g_hz_state == 2) {
-        /* v5: the cave asks for 120 Hz on every sceVideoOutOpen (like HSgod's wrapper), so there is no late call any more
-           (one switch). For the log: how often the game opened the screen, and the result after the last open. */
-        uint32_t r[4] = { 0, 0, 0, 0 }, nopen = 0;                  /* stat, r1, r2, handle */
-        if (phys_rw(g_base + HZ_S + 24, r, 16, 0) || phys_rw(g_base + HZ_S + 0x34, &nopen, 4, 0)) return;
-        if (nopen != g_hz_nre) {
-            g_hz_nre = nopen;
-            lg("120 Hz: screen opened %u time(s); last handle 0x%x IsOutputSupported = 0x%x ConfigureOutput = 0x%x", nopen, r[3], r[1], r[2]);
-        }
-        return;
-    }
-    uint64_t slot = 0;
-    if (g_hz_state == 0) {
-        if (phys_rw(g_base + HZ_GOT, &slot, 8, 0) || slot != g_base + HZ_CAVE) { lg("120 Hz: not hooked this launch (send the payload before starting the game)"); g_hz_state = 3; return; }
-        g_hz_state = 1; g_hz_t0 = now_ms(); return;
-    }
-    uint32_t r[4] = { 0, 0, 0, 0 };                                 /* stat, r1, r2, handle */
-    if (phys_rw(g_base + HZ_S + 24, r, 16, 0)) return;
-    if (!r[0]) { if (now_ms() - g_hz_t0 > 60000) { lg("120 Hz: Open never ran"); g_hz_state = 3; } return; }
-    lg("120 Hz: handle 0x%x IsOutputSupported = 0x%x ConfigureOutput = 0x%x", r[3], r[1], r[2]);
-    g_hz_state = 2;
-    if (r[0] != 1) { lg("120 Hz: not supported by this display, staying at 60 Hz"); g_hz_state = 3; return; }
-    /* 40 FPS keeps its lock of 3 vblanks = 40 at 120 Hz (as with PS Patch System 120 Hz forced); 60 FPS gets
-       hz_pacing() once 120 Hz is really on (after the first late call). */
-    lg("120 Hz: on (one switch)");
-    notify("120 Hz on");
-    hz_pacing();
-}
-/* Freecam (asm/freecam.asm, R3 + D-pad Left): the cave keeps its state at FC_S (bss tail). Once per game start the
-   payload gives it the speed / look values of freecam.txt; when D-pad Up / Down change the speed in game it is saved
-   back. On / off is shown as a notification, and the hook counters go to the log (H_CAM has to count every frame). */
-#define FC_S     0xE7C7E00u
-#define FCCFG    DIR_ "/freecam.txt"
-struct fcst { uint32_t on, prev, npad, ncam, ncamon, supp; float yaw, pitch, pos[4], right[4], fwd[4], up[4], speed, look; uint32_t ntog; };
-static int g_fc_init; static uint32_t g_fc_tog; static float g_fc_speed, g_fc_look;
-static void fc_save(float speed, float look) {
-    FILE *f = fopen(FCCFG, "w");
-    if (!f) return;
-    fprintf(f, "# VI-Radio Freecam (R3 + D-pad Left). Left stick move, right stick look, R1 / L1 up / down,\n"
-               "# R2 faster (x5), L2 slower (x0.1), D-pad Up / Down speed x2 / /2 (saved here).\n"
-               "# speed = metres per second (0.25 to 128), look = turn speed in radians per second.\n"
-               "speed=%.2f\nlook=%.2f\n", (double)speed, (double)look);
-    fclose(f);
-}
-static void fc_read(float *speed, float *look) {
-    *speed = 5.0f; *look = 2.0f;
-    FILE *f = fopen(FCCFG, "r");
-    if (!f) { fc_save(*speed, *look); return; }
-    char b[128];
-    while (fgets(b, sizeof b, f)) {
-        char *k = b; while (*k == ' ' || *k == '\t') k++;
-        if (*k == '#' || !strchr(k, '=')) continue;
-        float v = (float)atof(strchr(k, '=') + 1);
-        if (keyis(k, "speed") && v > 0) *speed = v < 0.25f ? 0.25f : v > 128.0f ? 128.0f : v;
-        if (keyis(k, "look") && v > 0) *look = v > 20.0f ? 20.0f : v;
-    }
-    fclose(f);
-}
-static void fc_tick(void) {
-    const struct pgroup *g = NULL;
-    for (int i = 0; i < (int)(sizeof GROUPS / sizeof GROUPS[0]); i++) if (GROUPS[i].l == gFC) g = &GROUPS[i];
-    if (!g || group_state(g_base, g) != S_DONE) return;
-    struct fcst s;
-    if (phys_rw(g_base + FC_S, &s, sizeof s, 0)) return;
-    if (!g_fc_init) {
-        fc_read(&g_fc_speed, &g_fc_look);
-        phys_rw(g_base + FC_S + offsetof(struct fcst, speed), &g_fc_speed, 4, 1);
-        phys_rw(g_base + FC_S + offsetof(struct fcst, look), &g_fc_look, 4, 1);
-        g_fc_init = 1; g_fc_tog = s.ntog;
-        lg("Freecam: speed %.2f m/s, look %.2f rad/s", (double)g_fc_speed, (double)g_fc_look);
-        return;
-    }
-    static int every; static uint32_t last_pad = 0xffffffffu, last_cam;
-    if (++every >= 10 && (s.npad != last_pad || s.ncam != last_cam)) {   /* both hooks must count every frame */
-        lg("Freecam hooks: pad %u (+%u), camera %u (+%u) in ~10 s, held %08x, %s", s.npad, s.npad - last_pad,
-           s.ncam, s.ncam - last_cam, s.prev, s.on ? "on" : "off");
-        every = 0; last_pad = s.npad; last_cam = s.ncam;
-    }
-    if (s.ntog != g_fc_tog) {
-        g_fc_tog = s.ntog;
-        if (s.on) notify("Freecam on\nL stick move, R stick look\nR1 / L1 up / down, R2 fast, L2 slow\n"
-                         "D-pad Up / Down speed x2 / /2 (%.2g m/s)\nR3 + Left: back", (double)s.speed);
-        else notify("Freecam off");
-        lg("Freecam %s: hooks pad %u, camera %u (%u while on)", s.on ? "on" : "off", s.npad, s.ncam, s.ncamon);
-    }
-    if (s.speed > 0 && s.speed != g_fc_speed) {
-        g_fc_speed = s.speed; fc_save(g_fc_speed, g_fc_look);
-        lg("Freecam: speed %.2f m/s (saved)", (double)g_fc_speed);
-    }
-}
-#define GY_S     0xE880900u     /* own memory block (OWN_RVA) */
-#define GYCFG    DIR_ "/gyro.txt"
-#define GYROWS   DIR_ "/gyrorows.txt"
-#define GY_RO    0xE880800u     /* gyro constants (own memory block) */
-/* Gyro aim v7 (GYRO-AIM.md): the cave turns the active game camera directly (method: Gyro4All by gfgerard, MIT).
-   Settings in the cave's state S (runs/gyroaim/gyro.c struct S): +0x20 mode, sens_yaw, sens_pitch, dz, smooth,
-   +0x4C local (0 = player space), +0xC0 tpoff, fpoff. Written every second (the game clears this bss once after start).
-   VI-Radio > Camera rows: Gyro Aim (on/off = the "Gyro aim" group, tog_tick), Third Person, First Person,
-   Sensitivity (1-30, 10 = 1.0) (saved in gyrorows.txt). gyro.txt = invert_x / invert_y and the advanced values. */
-struct gyset { uint32_t mode; float sens_yaw, sens_pitch, dz, smooth; };
-static int g_gy_init;
-static float g_gy_sens = 1.0f, g_gy_pitch = 1.0f, g_gy_dz = 0.01f, g_gy_sm = 0.0f;
-static int g_gy_mode = 1, g_gy_ix, g_gy_iy;
-static uint32_t g_gyr[3] = { 1, 1, 10 };            /* rows: third person, first person, sensitivity */
-static int g_gyr_last = -1;
-static void gy_write_default(void) {
-    FILE *f = fopen(GYCFG, "w"); if (!f) return;
-    fprintf(f, "# VI-Radio Gyro aim: VI-Radio tab > Camera > Gyro Aim (hold L2 on foot and turn the controller to aim).\n"
-               "# The Camera rows (third / first person, sensitivity, invert) are used when they are there; these are the rest.\n"
-               "# sensitivity = camera degrees per controller degree (only without the Sensitivity row), 0.1 to 10.\n"
-               "# pitch = extra factor for up/down (1 = same as left/right).\n"
-               "# invert_x = 1: left/right the other way. invert_y = 1: up/down the other way.\n"
-               "# deadzone = rad/s ignored (stops drift, 0.01). smoothing = rad/s below which small shakes are averaged (0 = off, try 0.05).\n"
-               "# mode = 1 while L2 is held, 2 always on foot.\n"
-               "sensitivity=1.0\npitch=1.0\ninvert_x=0\ninvert_y=0\ndeadzone=0.01\nsmoothing=0\nmode=1\n");
-    fclose(f);
-}
-static void gy_read(void) {
-    float sens = 1.0f, sp = 1.0f, dz = 0.01f, sm = 0.0f; int inv_x = 0, inv_y = 0, mode = 1, v3 = 0;
-    FILE *f = fopen(GYCFG, "r");
-    if (!f) gy_write_default();
-    else {
-        char b[160];
-        while (fgets(b, sizeof b, f)) {
-            if (strstr(b, "roll=") || strstr(b, "accel=") || strstr(b, "steer")) v3 = 1;   /* stick-route test build file */
-            char *k = b; while (*k == ' ' || *k == '\t') k++;
-            if (*k == '#' || !strchr(k, '=')) continue;
-            float v = (float)atof(strchr(k, '=') + 1);
-            if (keyis(k, "sensitivity") && v > 0) sens = v < 0.1f ? 0.1f : v > 10.0f ? 10.0f : v;
-            if (keyis(k, "pitch") && v > 0) sp = v > 10.0f ? 10.0f : v;
-            if (keyis(k, "invert_x")) inv_x = v != 0;
-            if (keyis(k, "invert_y")) inv_y = v != 0;
-            if (keyis(k, "deadzone") && v >= 0) dz = v > 0.5f ? 0.5f : v;
-            if (keyis(k, "smoothing") && v >= 0) sm = v > 1.0f ? 1.0f : v;
-            if (keyis(k, "mode") && (v == 1 || v == 2)) mode = (int)v;
-        }
-        fclose(f);
-        if (v3) { lg("Gyro aim: gyro.txt from a test build, written again with the defaults"); gy_write_default();
-                  sens = 1.0f; sp = 1.0f; inv_x = inv_y = 0; dz = 0.01f; sm = 0.0f; mode = 1; }
-    }
-    g_gy_sens = sens; g_gy_pitch = sp; g_gy_dz = dz; g_gy_sm = sm; g_gy_mode = mode; g_gy_ix = inv_x; g_gy_iy = inv_y;
-}
-static void gyrows_load(void) {
-    FILE *f = fopen(GYROWS, "r"); unsigned a[3];
-    if (f) {
-        if (fscanf(f, "%u %u %u", &a[0], &a[1], &a[2]) == 3 && a[2] >= 1 && a[2] <= 30)
-            for (int i = 0; i < 3; i++) g_gyr[i] = i == 2 ? a[i] : a[i] != 0;
-        fclose(f);
-    }
-}
-static void gyrows_save(void) {
-    FILE *f = fopen(GYROWS, "w");
-    if (f) { fprintf(f, "%u %u %u\n", g_gyr[0], g_gyr[1], g_gyr[2]); fclose(f); }
-}
-#define GYR_N 3
-static const uint32_t GYR_TITLE[GYR_N] = { OWNTOG_TITLE_12, OWNTOG_TITLE_13, OWNTOG_TITLE_14 };
-static const uint32_t GYR_VAL[GYR_N] = { OWNTOG_VAL_12, OWNTOG_VAL_13, OWNTOG_VAL_14 };
-static const char *const GYR_KEY[GYR_N] = { "vip_gyro_tp", "vip_gyro_fp", "vip_gyro_sens" };
-static const char *const GYR_NAME[GYR_N] = { "Gyro third person", "Gyro first person", "Gyro sensitivity" };
-/* the 3 setting rows: first sight this launch = saved values into the rows, then follow them. 1 = rows in use */
-static int gyrows_tick(void) {
-    for (int i = 0; i < GYR_N; i++) if (!row_here(GYR_TITLE[i], joaat_l(GYR_KEY[i]))) { g_gyr_last = -1; return 0; }
-    if (g_gyr_last < 0) {
-        gyrows_load();
-        for (int i = 0; i < GYR_N; i++) {
-            if (i == 2) phys_rw(g_base + GYR_VAL[i], &g_gyr[i], 4, 1);
-            else { uint8_t b = (uint8_t)g_gyr[i]; phys_rw(g_base + GYR_VAL[i], &b, 1, 1); }
-        }
-        g_gyr_last = 1;
-        lg("Gyro aim rows: restored third person %u, first person %u, sensitivity %u", g_gyr[0], g_gyr[1], g_gyr[2]);
-        return 1;
-    }
-    int changed = -1;
-    for (int i = 0; i < GYR_N; i++) {
-        uint32_t v = 0;
-        if (i == 2) {
-            if (phys_rw(g_base + GYR_VAL[i], &v, 4, 0)) return 1;
-            if (v == 0) { g_gyr_last = -1; return 1; }   /* the menu never gives 0: an empty row (new game) = restore, never save */
-            if (v > 30) { v = 30; phys_rw(g_base + GYR_VAL[i], &v, 4, 1); }
-        } else { uint8_t b = 0; if (phys_rw(g_base + GYR_VAL[i], &b, 1, 0)) return 1; v = b != 0; }
-        if (v != g_gyr[i]) { g_gyr[i] = v; changed = i; }
-    }
-    if (changed >= 0) {
-        gyrows_save();
-        if (changed == 2) notify("Gyro sensitivity %u.%u", g_gyr[2] / 10, g_gyr[2] % 10);
-        else notify("%s %s", GYR_NAME[changed], g_gyr[changed] ? "on" : "off");
-        lg("Gyro aim rows: %s -> %u", GYR_NAME[changed], g_gyr[changed]);
-    }
-    return 1;
-}
-static void gy_tick(void) {
-    int rows = gyrows_tick();
-    const struct pgroup *g = NULL;
-    for (int i = 0; i < (int)(sizeof GROUPS / sizeof GROUPS[0]); i++) if (GROUPS[i].l == gGY) g = &GROUPS[i];
-    if (!g) return;
-    for (int i = 0; i < g->n; i++) {          /* code + site in place? (the bss constants are checked below) */
-        struct pgroup one = { g->name, 0, 1, &g->l[i] };
-        if (g->l[i].rva != GY_RO && group_state(g_base, &one) != S_DONE) return;
-    }
-    for (int i = 0; i < g->n; i++) {          /* the game clears this bss after start: put the constants back */
-        struct pgroup one = { g->name, 0, 1, &g->l[i] };
-        if (g->l[i].rva == GY_RO && group_state(g_base, &one) != S_DONE && !apply_group(g_base, &one))
-            lg("Gyro aim: constants written again (the game had cleared them)");
-    }
-    if (!g_gy_init) { gy_read(); g_gy_init = 1; }
-    float sens = rows ? (float)g_gyr[2] * 0.1f : g_gy_sens;
-    int ix = g_gy_ix, iy = g_gy_iy;                     /* invert: gyro.txt */
-    struct gyset w = { (uint32_t)g_gy_mode, ix ? -sens : sens, (iy ? -sens : sens) * g_gy_pitch, g_gy_dz, g_gy_sm };
-    uint32_t local = 0, off[2] = { rows ? !g_gyr[0] : 0u, rows ? !g_gyr[1] : 0u };
-    struct gyset cur; uint32_t coff[2];
-    if (phys_rw(g_base + GY_S + 0x20, &cur, sizeof cur, 0) || phys_rw(g_base + GY_S + 0xC0, coff, 8, 0)) return;
-    if (memcmp(&cur, &w, sizeof w) || memcmp(coff, off, 8)) {   /* first time, a row change, or the game cleared it */
-        phys_rw(g_base + GY_S + 0x20, &w, sizeof w, 1);
-        phys_rw(g_base + GY_S + 0x4C, &local, 4, 1);
-        phys_rw(g_base + GY_S + 0xC0, off, 8, 1);
-        lg("Gyro aim: mode %u, sensitivity %.2f / %.2f, deadzone %.3f, smoothing %.3f, third person %s, first person %s",
-           w.mode, (double)w.sens_yaw, (double)w.sens_pitch, (double)w.dz, (double)w.smooth,
-           off[0] ? "off" : "on", off[1] ? "off" : "on");
-    }
-    static int every; static uint32_t last_f = 0xffffffffu, last_a; uint32_t fa[2];
-    if (++every >= 30 && !phys_rw(g_base + GY_S + 0x34, fa, 8, 0)) {
-        if (fa[0] != last_f) lg("Gyro aim: pad frames %u (+%u), aiming frames %u (+%u)", fa[0], fa[0] - last_f, fa[1], fa[1] - last_a);
-        every = 0; last_f = fa[0]; last_a = fa[1];
-    }
-}
+
+static float g_mb_save[2];
 /* ---- Radio (RADIO-SYSTEM.md sections 6-8, design v2: no skip cave, no silent mode).
    vi-radio-pl.elf (player) and radiocustom.elf (Custom station "add") are built in byte-identical and started as their own
    processes through the loader on 127.0.0.1:9021. Patch group "Custom radio" = the retune gate bypass (gate.asm): the
@@ -2944,17 +2152,10 @@ static void rc_fast(void) {
         g_rc_play = play;
     }
 }
-/* Color filter (PR #105, SoftCastleCode): rows 15 / 16 of the VI-Radio tab (runs/owntab TOG_ROWS) */
-#define CFROW_TITLE_0 OWNTOG_TITLE_15
-#define CFROW_VAL_0   OWNTOG_VAL_15
-#define CFROW_TITLE_1 OWNTOG_TITLE_16
-#define CFROW_VAL_1   OWNTOG_VAL_16
-/* Color filter presets: row value = index, 0 = Off. hash = joaat of the game's timecycle modifier name */
+
 static void rows_tick(void) {
     rc_tick();                 /* Custom radio state machine ??? always on in this build */
 }
-/* ------------------------------------------------------------ resident loop: fov.txt, with or without the game */
-/* once a second: read fov.txt and (game running + cave present) write a new value */
 /* once a second while the game runs: make the own memory block once the game has finished starting (timecycle modifier
    table filled and the same count two seconds running), then apply the enabled patches that live in it */
 static void own_tick(void) {
@@ -2988,32 +2189,18 @@ static void own_tick(void) {
         if (st != S_ORIG || apply_group(g_base, g)) { lg("%s: SKIPPED (own memory block %s, state %d)", g->name, g_own ? "there" : "not made", st); bad++; continue; }
         lg("%s: applied (own memory block)", g->name); ok++;
     }
-    if (ok) memset(g_tog_last, 0xff, sizeof g_tog_last);   /* VI-Radio rows show the new state (Gyro Aim row: on) */
     if (bad) notify("%d patches could not be added (see /data/vi-radio/radio.log)", bad);
 }
-static void fov_tick(void) {
-    if (g_game) rows_tick();
-}
-/* game running: follow fov.txt until the game closes. The view cave is checked every 5 s; values are
-   written only while the FOV group bytes are exactly ours (our group, or the XML FOV / Ultrawide v0.4 entries).
-   Any other content there (e.g. the v1 slider test cave) = nothing is written. */
-static void game_loop(pid_t pid, uint64_t base, const struct pgroup *fovg) {
-    int64_t cave_at = 0;
-    g_pid = pid; g_base = base; g_game = 1; g_cave = 0; g_mem_t = g_mem_p = 0; g_own_last = 0xffffffffu; memset(g_tog_last, 0xff, sizeof g_tog_last); g_uw_last = -1; g_mb_on = -1; g_mb_saved = 0; g_hz_state = 0; g_hz_nre = 0; g_pad_state = 0; g_hz_arms = 0; g_rows_reset = 0; g_wx_last = 0; g_td_last = 0; g_sn_last = 0; g_fc_init = 0; g_gy_init = 0;
-    g_gyr_last = -1; g_fpfov_last = -1; g_rv_last = -1;   /* new game: the rows start empty, put the saved values back */
+static void game_loop(pid_t pid, uint64_t base) {
+    g_pid = pid; g_base = base; g_game = 1; g_cave = 0; g_mem_t = g_mem_p = 0;
+    g_rv_last = -1;   /* new game: the rows start empty, put the saved values back */
     g_rc_state = 0; g_rc_stable = 0; g_rc_obj = 0; g_rc_play = 0; g_ri = 0; g_ri_target = 0xFFFF; g_ri_st = 0; g_ri_blank = 0; g_ri_stay = 0; g_kp_logged = 0; g_kp_repairs = 0; g_rw_cb = 0; g_rw_entry = -1; g_rw_det = 0; g_lbl_obj = 0; g_lbl_orig = 0; g_lbl_last[0] = 0; g_lbl_on = 0; g_ic = 0; g_ic_tex = 0; g_ic_orig = 0; g_ic_slot = 0; g_ic_img = 0; g_ri_iconkey = 0; g_ip = 0; g_ip_warned = 0; g_fic_i = 0; g_ip_pinned = 0; memset(g_fic_tex, 0, sizeof g_fic_tex); memset(g_fic_img, 0, sizeof g_fic_img); memset(g_fic_ui, 0, sizeof g_fic_ui); g_lbl_good = 0; g_lbl_lost = 0; g_lbl_rearms = 0; g_lbl_bad = 0; g_lbl_blips = 0; g_lbl_calls = 0; g_lbl_rearm_t = 0; g_lbl_live_t = 0; g_lbl_ran_t = 0; g_lbl_seen_t = 0;
     lv_reset(); memset(g_rbm, 0, sizeof g_rbm); g_rbm_dirty = 1; g_lv_mute = 0xFFFF; g_lv_blankhop = 0;
     for (;;) {
         int64_t t0 = now_ms();
         if (find_gta() != g_pid) break;
-        if (fovg && t0 >= cave_at) {
-            cave_at = t0 + 5000;
-            int c = group_state(g_base, fovg) == S_DONE;
-            if (c != g_cave) lg(c ? "FOV: view cave present, following " FOVCFG : "FOV: view cave not present, nothing is written");
-            g_cave = c;
-        }
         own_tick();
-        fov_tick();
+        if (g_game) rows_tick();
         int alive = 1;
         int64_t fast_at = now_ms() + 250;
         for (int64_t wait; (wait = t0 + 1000 - now_ms()) > 0;) {   /* pad every 50 ms, rc_fast every 250 ms */
@@ -3046,7 +2233,7 @@ static pid_t wait_game(void) {
     for (;;) {
         pid_t pid = find_gta();
         if (pid > 0) return pid;
-        if (now_ms() >= next) { next = now_ms() + 1000; fov_tick(); }
+        if (now_ms() >= next) { next = now_ms() + 1000; if (g_game) rows_tick(); }
         usleep(20000);
     }
 }
@@ -3059,8 +2246,7 @@ static uint64_t patch_game(pid_t pid, int n) {
     if (g_cr3) { int pri = phys_rw_init(pid); blg("patch_game: phys_rw_init rc=%d", pri); lg("patch_game: phys_rw_init rc=%d", pri); }
     lg("GTA pid %d base 0x%llx cr3 %llx", pid, (unsigned long long)base, (unsigned long long)g_cr3);
     if (!base || !g_cr3) { notify("could not reach the game"); return 0; }
-    /* own memory block: made later by own_tick, always (Gyro aim can be switched on live from its row, Color filter's
-       own presets use it); patches that live in it are applied then */
+    /* own memory block: made later by own_tick; patches that live in it are applied then */
     g_own = 0; g_own_pending = 1; g_own_try = 0; g_own_next_t = 0;
 
     int ok = 0, already = 0, skipped = 0, later = 0;
@@ -3097,7 +2283,6 @@ static uint64_t patch_game(pid_t pid, int n) {
     }
 
     /* Stop the game while we patch eboot text to avoid racing with executing code.
-       This mirrors what the 120 Hz path does (SIGSTOP before patch_game, SIGCONT after hz_install).
        Guard: only stop if we actually have patches to apply, and only if the process isn't already stopped. */
     int stopped = 0;
     if (need_stop) {
@@ -3112,11 +2297,6 @@ static uint64_t patch_game(pid_t pid, int n) {
     for (int i = 0; i < n; i++) {
         const struct pgroup *g = &GROUPS[i];
         if (!g_on[i]) continue;
-        if (g->l == gV) {                 /* FOV and Ultrawide share the projection hook: Ultrawide wins */
-            int uw = 0;
-            for (int j = 0; j < n; j++) if (g_on[j] && (GROUPS[j].l == gW21 || GROUPS[j].l == gW32)) uw = 1;
-            if (uw) { lg("%s: off (an Ultrawide patch is on; they can't be used together)", g->name); continue; }
-        }
         if (in_own(g)) { lg("%s: later, once the game has started (own memory block)", g->name); later++; continue; }
         
         if (st[i] == S_ORIG) st[i] = group_state(base, g);   /* re-check: an earlier patch may share these bytes */
@@ -3124,15 +2304,6 @@ static uint64_t patch_game(pid_t pid, int n) {
         if (st[i] != S_ORIG) { lg("%s: SKIPPED (bytes are not 01.002.001 originals, state %d)", g->name, st[i]); skipped++; continue; }
         if (apply_group(base, g)) { skipped++; continue; }
         lg("%s: applied", g->name); ok++;
-        if (g->l == gNB) {                     /* No Bloom alone needs No lens flare's force line (shared) */
-            struct pgroup f = { "", 0, 1, &gL[2] };
-            if (group_state(base, &f) == S_ORIG && !apply_group(base, &f)) lg("No Bloom: force line added");
-        }
-        if (!strcmp(g->name, "60 FPS") || !strcmp(g->name, "40 FPS")) {   /* game already running: refresh the frame time it computed at 30 */
-            uint32_t us = 1000000 / (g->name[0] == '4' ? 40 : FPS);
-            phys_rw(base + 0xe3be220, &us, 4, 1);
-            if (g->name[0] == '4') { uint8_t lock = 3; phys_rw(base + 0xe7bbb08, &lock, 1, 1); }   /* 3 vblanks at 120 Hz = 40 */
-        }
     }
 
     /* Resume the game if we stopped it */
@@ -3161,19 +2332,14 @@ int main(void) {
     lg("VI-Patch Payload v%s fw %08x", VERSION, kernel_get_fw_version());
 
     int ng = sizeof GROUPS / sizeof GROUPS[0];
-    const struct pgroup *fovg = NULL;
-    for (int i = 0; i < ng; i++) if (!strcmp(GROUPS[i].name, "FOV")) fovg = &GROUPS[i];
     load_config(ng);
     radio_only_config(ng);
     for (int i = 0; i < ng; i++) lg("%s=%d", GROUPS[i].name, g_on[i]);
-    if (hz_wanted() && !access(DIR_ "/hfr_shellcore.on", F_OK)) hfr_shellcore();   /* ShellCore HFR port: opt-in only (file hfr_shellcore.on) */       /* 120 Hz: let ShellCore keep the app's 120 Hz mode (PS Patch System port) */
-    int ft, fp; fov_read(&ft, &fp);          /* writes a default fov.txt if there is none */
-    lg("fov.txt: %d%% / %d%%", ft, fp);
     player_start();                          /* radio player (own process), when music exists */
     player_cmd("pause");                     /* an already running player may still be playing */
 
     /* stays running until the console is turned off or rest mode ends the process: every GTA VI launch is
-       patched again, and fov.txt is followed while the game runs */
+       patched again */
     pid_t pid = find_gta();
     if (pid < 0) notify("ready. Start GTA VI now.");
     for (;;) {
@@ -3184,13 +2350,8 @@ int main(void) {
             for (int i = 0; i < ng; i++) lg("now %s=%d", GROUPS[i].name, g_on[i]);
             player_restart();                /* rescan: music added / USB plugged in while we waited */
         }
-        if (hz_wanted() && !kill(pid, SIGSTOP)) {   /* early, before the game opens the screen / sets up memory */
-            g_pid = pid; g_cr3 = 0;
-            if (hz_wanted()) hz_install(pid);          /* 120 Hz: hook sceVideoOutOpen */
-            kill(pid, SIGCONT);
-        }
         uint64_t base = patch_game(pid, ng);
-        game_loop(pid, base, NULL);   /* standalone: no FOV group to follow */
+        game_loop(pid, base);
         pid = -1;
     }
 }
