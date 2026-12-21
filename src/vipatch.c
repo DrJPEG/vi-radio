@@ -536,18 +536,11 @@ static int cfg_set(const char *name, int v) {
 
 static float g_mb_save[2];
 /* ---- Radio (RADIO-SYSTEM.md sections 6-8, design v2: no skip cave, no silent mode).
-   vi-radio-pl.elf (player) and radiocustom.elf (Custom station "add") are built in byte-identical and started as their own
-   processes through the loader on 127.0.0.1:9021. Patch group "Custom radio" = the retune gate bypass (gate.asm): the
-   clone is tuned without a physical slot, so the game plays it silent. Driver (main thread only):
-   once the radio list is stable -> radiocustom "add"; when custom.log shows the station added:
-   D1 clone +0x624 = -1 (add copies the template's slot), D5 UI table entry for 0xF60CF1EA (name + icon = the template's),
-   then D3 every 250 ms: in a vehicle, its radio on and tuned to Custom -> player resume, else pause. */
+   vi-radio-pl.elf (player) is built byte-identical and started as its own process through the loader on 127.0.0.1:9021.
+   Patch group "Custom radio" = the retune gate bypass (gate.asm): Custom is tuned without a physical slot, so the game
+   plays it silent. Driver (main thread only): once the radio list is stable -> the hidden station unlock (inject mode). */
 #include "vi_radio_elf.h"
-#include "radiocustom_elf.h"
 #define RADIO_DIR DIR_ "/music"
-#define RC_LOG    RADIO_DIR "/custom.log"
-#define RC_CLONE  0xE7C6000u
-#define RC_HASH   0xF60CF1EAu        /* joaat("vip_radio_custom"); names table answers it with "Custom" */
 #include "radio_scan.h"             /* #204: root + first-level album folders, same places the player scans */
 static int music_present(void) {
     if (dir_has_music(RADIO_DIR)) return 1;
@@ -655,7 +648,6 @@ static void radvol_tick(void) {
     else notify("Radio volume %u%%", v * 10);
     lg("Radio Volume row: set %u (%u %%)%s", v, v * 10, run ? ", sent to the player" : ", player not running (radio.txt only)");
 }
-static long file_size(const char *p) { struct stat st; return stat(p, &st) ? 0 : (long)st.st_size; }
 static int rc_rd(uint64_t a, void *v, size_t n) { return kernel_proc_copyout(g_pid, (intptr_t)a, v, n); }
 static int rc_wr(uint64_t a, const void *v, size_t n) {
     uint8_t chk[0x18];
@@ -663,88 +655,10 @@ static int rc_wr(uint64_t a, const void *v, size_t n) {
     if (n <= sizeof chk && (rc_rd(a, chk, n) || memcmp(chk, v, n))) return -2;
     return 0;
 }
-static int g_rc_state, g_rc_stable, g_rc_play; static long g_rc_off; static int64_t g_rc_t; static uint64_t g_rc_obj;
-static void rc_launch(const char *cmd) {
-    FILE *f = fopen(RADIO_DIR "/custom.txt", "w");
-    if (!f) { lg("Radio: cannot write custom.txt"); g_rc_state = -1; return; }
-    fprintf(f, "%s\n", cmd); fclose(f);
-    g_rc_off = file_size(RC_LOG); g_rc_t = now_ms();
-    char w[64]; snprintf(w, sizeof w, "radiocustom.elf (%s)", cmd);
-    if (to_loader(radiocustom_elf, radiocustom_elf_len, w)) g_rc_state = -1;
-}
-static char *rc_log_part(void) {              /* custom.log written since the launch */
-    static char b[16384]; b[0] = 0;
-    FILE *f = fopen(RC_LOG, "r"); if (!f) return b;
-    if (!fseek(f, g_rc_off, SEEK_SET)) { size_t n = fread(b, 1, sizeof b - 1, f); b[n] = 0; }
-    fclose(f); return b;
-}
-/* D5 (RADIO-SYSTEM.md sec. 9): the UI table [obj+0x8] (24 x 0x18 B {hash, UI key, icon key, ..}) has no spare room.
-   Repurpose the entry of the non-wheel station 0xFD094486: +0 = RC_HASH, +4 = 0xFD094486 kept (the game's own text object,
-   whose string the name capture overwrites with "Custom"), +8 = 0 (no icon).
-   Skipped if not found or if that station is on the wheel now. Logged before / after. */
-static void rc_ui_entry(uint64_t obj, uint32_t tpl_hash) {
-    (void)tpl_hash;
-    uint64_t tab = 0; uint16_t cnt = 0; uint32_t wheel = 0;
-    rc_rd(obj + 0x8, &tab, 8); rc_rd(obj + 0x10, &cnt, 2); rc_rd(obj + 0x964, &wheel, 4);
-    lg("Radio: UI table %llx count %u", (unsigned long long)tab, cnt);
-    if (!tab || !cnt || cnt > 64 || wheel > 64) { lg("Radio: UI table / wheel not as expected: name entry skipped"); return; }
-    static uint8_t t[64 * 0x18]; static uint64_t list[64];
-    if (rc_rd(tab, t, (size_t)cnt * 0x18) || rc_rd(obj + 0x40, list, 8ull * wheel)) { lg("Radio: UI table unreadable: name entry skipped"); return; }
-    for (uint32_t i = 0; i < wheel; i++) {
-        uint64_t as = 0; uint32_t h = 0;
-        if (list[i] && !rc_rd(list[i] + 0x368, &as, 8) && as && !rc_rd(as + 8, &h, 4) && h == 0xFD094486u) {
-            lg("Radio: station fd094486 is on the wheel now (index %u): name entry skipped", i); return;
-        }
-    }
-    for (int i = 0; i < cnt; i++) {
-        uint32_t h; memcpy(&h, t + i * 0x18, 4);
-        if (h == RC_HASH) { lg("Radio: UI table already has Custom (index %d)", i); return; }
-    }
-    for (int i = 0; i < cnt; i++) {
-        uint32_t h; memcpy(&h, t + i * 0x18, 4);
-        if (h != 0xFD094486u) continue;
-        char hx[0x18 * 2 + 1];
-        for (int k = 0; k < 0x18; k++) snprintf(hx + 2 * k, 3, "%02x", t[i * 0x18 + k]);
-        lg("Radio: UI entry %d before: %s", i, hx);
-        uint32_t ne[4] = { RC_HASH, 0xFD094486u, 0, 0 };    /* v4 (sec. 13): real key kept, icon key +8 = 0 (empty box) */
-        int r = rc_wr(tab + (uint64_t)i * 0x18, ne, 16);
-        uint8_t now[0x18] = {0}; rc_rd(tab + (uint64_t)i * 0x18, now, 0x18);
-        for (int k = 0; k < 0x18; k++) snprintf(hx + 2 * k, 3, "%02x", now[k]);
-        lg("Radio: UI entry %d after:  %s (rc %d)", i, hx, r);
-        return;
-    }
-    lg("Radio: UI entry fd094486 not found: name entry skipped");
-}
-/* Name (RADIO-SYSTEM.md sec. 11-13, live-proven capture): the wheel only works with real game text objects. After the
-   UI entry write, a one-shot capture cave (runs\radiosys\capture2.asm, 179 B at CAP_CAVE) is chained in front of the
-   payload names cave: site 0x1F6B340 e93b050007909090 -> e9bb020007909090. When the wheel asks key 0xFD094486, the cave
-   (capture machinery removed M2.2) v2: the cave itself writes "Custom\0" into that object's string right away (same checks: vtable VA 0xA7B7D20, >= 7
-   chars; counter 0xE7C718C), so the first wheel view already reads "Custom". rc_fast (250 ms) then re-checks (or writes
-   it if the cave did not) and puts the site back to the payload names jump. Other keys go to the names cave as before. */
-/* after "Custom station added" in custom.log: D1 + D5 */
-static void rc_after_add(const char *part) {
-    uint64_t obj = 0; rc_rd(g_base + 0xDCEC6C0u, &obj, 8);
-    uint32_t tpl_hash = 0; const char *p = strstr(part, "name hash ");   /* "template list[i] .. (N bytes, name hash xxxxxxxx)" */
-    if (p) tpl_hash = (uint32_t)strtoul(p + 10, NULL, 16);
-    uint32_t m1 = 0xFFFFFFFFu, was = 0;
-    phys_rw(g_base + RC_CLONE + 0x624, &was, 4, 0);
-    int r = phys_rw(g_base + RC_CLONE + 0x624, &m1, 4, 1);
-    lg("Radio: D1 clone +0x624 %08x -> ffffffff (no physical slot) rc %d", was, r);
-    if (obj && tpl_hash) { rc_ui_entry(obj, tpl_hash); /* name via text_store now, no capture cave */ }
-    else lg("Radio: no radio object / template hash in custom.log: name entry skipped");
-}
+static int g_rc_state, g_rc_stable, g_rc_play; static uint64_t g_rc_obj;
 static int ri_wanted(void); static void ri_unlock(uint64_t obj); static void fic_load(void);   /* folders in Custom, defined below */
 static void rc_tick(void) {
     if (!radio_wanted()) return;
-    {   /* every 30 s: the Custom radio guards (D4 random pick 0xE7C6F3C, next-skip 0xE7C6F50) */
-        static int64_t next;
-        if (now_ms() >= next) {
-            uint32_t r = 0, n = 0;
-            if (g_game && next && !phys_rw(g_base + 0xE7C6F3Cu, &r, 4, 0) && !phys_rw(g_base + 0xE7C6F50u, &n, 4, 0))
-                lg("Radio: guards: random pick %u, next-skip %u", r, n);
-            next = now_ms() + 30000;
-        }
-    }
     if (g_own_pending) return;               /* its caves live in the own memory block: made first */
     if (!g_own) { if (g_rc_state >= 0) { lg("Radio: own memory block not in the game: Custom radio off this game"); g_rc_state = -1; } return; }
     if (g_rc_state < 0) return;
@@ -752,38 +666,19 @@ static void rc_tick(void) {
     rc_rd(g_base + 0xDCEC6C0u, &obj, 8);
     if (obj) { rc_rd(obj + 0x840, &count, 4); rc_rd(obj + 0x964, &wheel, 4); }
     if (g_rc_state == 2) {                   /* re-run when the radio list was rebuilt without Custom */
-        static uint64_t list[256]; int found = 0;
-        if (obj && count >= 1 && count <= 255 && !rc_rd(obj + 0x40, list, 8ull * count))
-            for (uint32_t i = 0; i < count; i++) if (list[i] == g_base + RC_CLONE) { found = 1; break; }
-        if (!found && obj && count == 141 && wheel == 22) { lg("Radio: radio list rebuilt without Custom: setting it up again"); g_rc_state = 0; g_rc_stable = 0; }
+        if (obj && count == 141 && wheel == 22) { lg("Radio: radio list rebuilt without Custom: setting it up again"); g_rc_state = 0; g_rc_stable = 0; }
         return;
     }
     if (g_rc_state == 0) {                   /* wait: radio list built and stable for 10 s (read only) */
-        {   /* hot swap: the payload attached to a game that already has Custom in its list -> no re-add */
-            static uint64_t list[256]; int found = 0;
-            if (obj && count >= 1 && count <= 255 && !rc_rd(obj + 0x40, list, 8ull * count))
-                for (uint32_t i = 0; i < count; i++) if (list[i] == g_base + RC_CLONE) { found = 1; break; }
-            if (found) {
-                lg("Radio: Custom already in the station list (count %u, wheel %u): no add, player control", count, wheel);
-                rc_ui_entry(obj, 0);
-                g_rc_state = 2; g_rc_play = 0;
-                return;
-            }
-        }
         rc_rd(g_base + 0xDCDBCB0u, &ped, 8);
         /* inject mode: a game where Custom (the hidden station) is already unlocked has 23 wheel stations */
         if (!obj || count != 141 || (wheel != 22 && !(wheel == 23 && ri_wanted())) || !ped || obj != g_rc_obj) { g_rc_obj = obj; g_rc_stable = 0; return; }
         if (++g_rc_stable < 10) return;
         if (!music_present()) { lg("Radio: no music, Custom station not added"); g_rc_state = -1; return; }
         if (ri_wanted()) { lg("Radio: radio list stable (141 / 22): inject mode, hidden station unlock (no clone)"); ri_unlock(obj); g_rc_state = 2; g_rc_play = 0; return; }
-        lg("Radio: radio list stable (141 / 22): radiocustom add");
-        g_rc_state = 1; rc_launch("add");
+        lg("Radio: clone mode retired: set no tv.txt in RADIO_DIR (inject) to enable Custom radio"); g_rc_state = -1;
         return;
     }
-    const char *part = rc_log_part();        /* state 1: add runs */
-    if (strstr(part, "Custom station added")) { lg("Radio: add reports Custom added"); rc_after_add(part); g_rc_state = 2; g_rc_play = 0; }
-    else if (strstr(part, "done rc ")) { lg("Radio: add ended without adding Custom (see custom.log): not set up this game"); g_rc_state = -1; }
-    else if (now_ms() - g_rc_t > 180000) { lg("Radio: add gave no result in 180 s (see custom.log): not set up this game"); g_rc_state = -1; }
 }
 /* Radio combo (user 2026-12-01): while our music plays (D3 true), L3 + D-pad Right = next song, L3 + D-pad Left = previous
    song. Pad 0 = eboot + 0xE063630, held bits u32 +0x30: L3 0x200, Right 0x2000, Left 0x8000 (GYRO.md, console-verified).
@@ -978,7 +873,7 @@ static void rc_pad(void) {
    +0x20 gain, +0x2C "IRAS". The player (vi-radio-pl.elf, inject mode) fills the ring the cave allocates.
    T1 (console-proven 2026-12-01): any car station. T2: Custom = the real hidden station 0xFD094486 ("Thrillbilly", list
    index 40) unlocked onto the wheel (asset +0x1 flags &= ~0x30, asset +0xC order = last, radio +0x978 = 1 list changed);
-   target = its sound id (station +0x8, 52 live). No radiocustom clone in this mode. */
+   target = its sound id (station +0x8, 52 live). No cloned station in this mode. */
 #include "ri_cave.h"
 #define RI_CAVE  0xE882800u     /* own memory block (was 0x8F6B9A0) */
 #define RI_ST    0xE884140u
@@ -2130,26 +2025,12 @@ static int ri_tick(void) {
     }
     return 1;
 }
-/* D3, every 250 ms (state 2, read only; fields live-confirmed pid 922): radio obj [0xDCEC6C0] +0xF98 = player's vehicle
-   (0 on foot), +0xF68 = that radio's station, byte +0x1008 = radio on. Play iff vehicle && station == clone && on. */
+/* D3, every 250 ms (state 2, read only): inject mode only now. The player is resumed once ri_tick() (the hidden-station
+   inject test) passes; where the music is heard is decided by the game (the old vehicle/station clone control is retired). */
 static void rc_fast(void) {
     if (!g_game || g_rc_state != 2) return;
     if (ri_tick()) {                          /* inject test: the player always runs, the game decides where it is heard */
-        if (!g_rc_play) { player_cmd("resume"); g_rc_play = 1; lg("Radio inject: player resume"); }
-        return;
-    }
-    uint64_t obj = 0, veh = 0, cur = 0; uint8_t on = 0;
-    rc_rd(g_base + 0xDCEC6C0u, &obj, 8);
-    if (obj) { rc_rd(obj + 0xF98, &veh, 8); rc_rd(obj + 0xF68, &cur, 8); rc_rd(obj + 0x1008, &on, 1); }
-    int want = obj && veh && cur == g_base + RC_CLONE && on == 1, play = 0;
-    static int64_t since;                     /* resume only after the condition held 1.0 s; pause at once */
-    if (!want) since = 0; else if (!since) since = now_ms();
-    play = want && now_ms() - since >= 1000;
-    if (play != g_rc_play) {
-        player_cmd(play ? "resume" : "pause");
-        lg("Radio: D3 vehicle %llx, station %s, radio %s -> player %s", (unsigned long long)veh,
-           cur == g_base + RC_CLONE ? "Custom" : "other", on == 1 ? "on" : "off", play ? "resume" : "pause");
-        g_rc_play = play;
+        if (!g_rc_play) { player_cmd("resume"); g_rc_play = 1; lg("Radio: player resume"); }
     }
 }
 

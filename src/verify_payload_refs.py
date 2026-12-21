@@ -315,7 +315,7 @@ def scan_patches(errors):
 # ----------------------------------------------------------------------------- literal scan
 SCAN_EXT = (".c", ".h", ".asm", ".ld", ".py", ".s")
 # The verifier scripts themselves document the OLD range on purpose.
-SKIP = {"vi_radio_elf.h", "radiocustom_elf.h", "ri_icon.h", "patches.h",
+SKIP = {"vi_radio_elf.h", "ri_icon.h", "patches.h",
         "verify_jumps.py", "verify_payload_refs.py"}
 
 

@@ -23,21 +23,15 @@
 text   | 0x8F69300 | 0x8F69340   | Custom radio           |          | vipatch.c TC_LO: only the start bound of the adaptive icon-hook text-padding scan window (0x8F69300..0x8F6C000) is referenced; no cave lives here
 # freed by O6: g_names names cave A + owntab lookup moved to the own block
 text   | 0x8F6AE70 | 0x8F6AFE0   | Custom radio           |          | radioinject/icon.ld icon hook, 328 B used. Stays here: in the own block the game closed on wheel scroll (it starts a game thread)
-text   | 0x8F6B700 | 0x8F6B744   | Custom radio           |          | radio/custom/offcave.asm (clone mode: tv.txt; written by radiocustom.elf)
-text   | 0x8F6B780 | 0x8F6B880   | Custom radio           |          | radio/custom/skipcave.asm (clone mode: tv.txt; written by radiocustom.elf)
 # freed by O6: g_names cave B moved to the own block
 #
-bss    | 0xE7C6F00 | 0xE7C6F30   | Custom radio           |          | clone mode only (radiocustom/offcave/skipcave): emitter request + skip counters
-bss    | 0xE7C6F30 | 0xE7C6F60   | Custom radio           |          | gate/quiet/randpick/notrack + next-skip counters (O13 Step A: left in bss for now, not the byte ps5-fg-ng probes)
-bss    | 0xE7C6000 | 0xE7C6B00   | Custom radio           |          | clone station (0x670) + asset copy (+0x700, up to 0x400); inject mode never uses it
 # freed by O6/NG: g_names row records moved to the own block (0xE887F00..)
 bss    | 0xE7C7D28 | 0xE7C7D2C   | Custom radio           |          | radio volume row (OWNTOG_VAL_10); replaces the removed Unlock hidden settings own-row block that was 0xE7C7D00..0xE7C7D48
 # freed by O6/NG: VI-Radio requests moved to the own block (0xE888600..)
 #
 # g_names group (Unlock hidden settings) dropped in M2.2: reservations 0xE884400..0xE888710 removed
 own    | 0xE880000 | 0xE880010   | Block mapper           |          | block base (vipatch.c OWN_RVA / block_mapper.h BM_BASE_0); 0xE880000..0xE882000 is free after the P2 strip
-own    | 0xE882000 | 0xE8821A0   | Custom radio           |          | gate / quiet / randpick / notrack caves (1.9.1: 0x8F6B400..)
-own    | 0xE882200 | 0xE882230   | Custom radio           |          | next-skip cave (1.9.1: 0x8F6B744)
+own    | 0xE882170 | 0xE8821A0   | Custom radio           |          | song-line notrack cave 33 B (1.9.1: 0x8F6B570); the gate/quiet/randpick wheel-workaround caves (0xE882000..0xE882120) were removed in P3-A
 own    | 0xE882300 | 0xE8823C0   | Custom radio           |          | stale/retained reservation: one-shot name capture removed in M2.2; small space kept reserved for Custom radio; no code writes here (was CAP_CAVE 179 B, 1.9.1: 0x8F6B600)
 own    | 0xE882400 | 0xE882440   | Custom radio           |          | "no song line" cave RI_BLANK v2 37 B + hop station ptr RI_BLANK_HOP 0xE882438 (1.9.1: 0x8F6AFE0)
 own    | 0xE882500 | 0xE882540   | Custom radio           |          | stay cave ri_stay.asm 50 B (vehicle emitter vt[0x20] slot 0xA350FC0 -> 0xE882500, calls orig 0x1715B40) + kept-leaves counter RI_STAY_CNT 0xE882538

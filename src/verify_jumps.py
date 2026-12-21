@@ -45,7 +45,7 @@ NEW_OWN_END = 0xE8C0000
 # These are the ONLY valid targets for jumps FROM GAME CODE into the own block.
 OWN_CAVE_ENTRIES = {
     # Custom radio (gCRG)
-    0xE882000, 0xE8820B0, 0xE8820E0, 0xE882120, 0xE882170, 0xE882200,
+    0xE882170,
     # Custom radio other caves
     0xE882300, 0xE882400, 0xE882800, 0xE882C00, 0xE882C80, 0xE882D00,
 }
