@@ -4,7 +4,17 @@ $env:PATH = 'C:\Users\Carson\.local\share\retcomm\toolchains\cmake-clang-v1\late
 $rootDir = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio'
 $src = Join-Path $rootDir 'src\vipatch.c'
 $obj = Join-Path $rootDir 'vi-radio.o'
-$out = Join-Path $rootDir 'vi-radio.elf'
+
+# Read VI_RADIO_VERSION from version.h
+$versionH = Join-Path $rootDir 'src\version.h'
+$versionContent = Get-Content $versionH -Raw
+if ($versionContent -match '#define\s+VI_RADIO_VERSION\s+"([^"]+)"') {
+    $viRadioVersion = $matches[1]
+} else {
+    Write-Error "Failed to parse VI_RADIO_VERSION from $versionH"
+    exit 1
+}
+$out = Join-Path $rootDir "vi-radio-v$viRadioVersion.elf"
 
 $srcDir = Join-Path $rootDir 'src'
 
@@ -28,19 +38,75 @@ if (-not (Test-Path $py)) { $py = 'python' }
 & $py (Join-Path $srcDir 'mk_bootstrap_h.py')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-# Regenerate textfix.h from ri_iconhook.h (icon hook blob + relocation table)
-& $py (Join-Path $srcDir 'mk_textfix.py')
+# Build cover worker cave (P3-B step 5.2a) - generates cover_worker_cave.h
+$cwSrc = Join-Path $srcDir 'radioinject\cover_worker.c'
+$cwObj = Join-Path $rootDir 'cover_worker.o'
+$cwElf = Join-Path $rootDir 'cover_worker.elf'
+$cwBin = Join-Path $rootDir 'cover_worker.bin'
+$cwLd = Join-Path $srcDir 'radioinject\cover_worker.ld'
+$cwHdr = Join-Path $srcDir 'cover_worker_cave.h'
+
+clang --target=x86_64-unknown-linux-gnu -Os -ffreestanding -fpie -fvisibility=hidden -mno-red-zone -fno-asynchronous-unwind-tables -fno-stack-protector -fno-builtin -fno-math-errno -fno-jump-tables -fno-tree-vectorize -mno-avx -fcf-protection=none -c $cwSrc -o $cwObj
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-# Verify icon hook blob (no UD2, correct tail jump, balanced arg reg save/restore, prologue replay)
-& $py (Join-Path $srcDir 'verify_iconhook.py')
+ld.lld -T $cwLd -o $cwElf $cwObj
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+llvm-objcopy -O binary -j .text $cwElf $cwBin
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+$cwBytes = [System.IO.File]::ReadAllBytes($cwBin)
+$cwHex = ($cwBytes | ForEach-Object { '{0:x2}' -f $_ }) -join ''
+$cwLen = $cwBytes.Length
+"/* cover worker cave (radioinject/cover_worker.c): $cwLen B at RVA 0xE880038 (own memory block, code after 40B control block at 0xE880010) */`n#define CW_CAVE_LEN $cwLen`nstatic const char CW_CAVE_HEX[] = `"$cwHex`";`n" | Out-File -Encoding ascii $cwHdr
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Host "Cover worker cave: $cwLen bytes (code at 0xE880038)"
+
+# Build inject cave (radioinject/ri.c) - generates ri_cave.h
+# Uses the same clang/ld.lld/llvm-objcopy toolchain as the cover worker step.
+$riSrc = Join-Path $srcDir 'radioinject\ri.c'
+$riObj = Join-Path $rootDir 'ri.o'
+$riElf = Join-Path $rootDir 'ri.elf'
+$riBin = Join-Path $rootDir 'ri.bin'
+$riLd = Join-Path $srcDir 'radioinject\link.ld'
+$riHdr = Join-Path $srcDir 'ri_cave.h'
+$riGen = Join-Path $srcDir 'radioinject\gen_ri_cave.py'
+
+clang --target=x86_64-unknown-linux-gnu -Os -ffreestanding -fpie -fvisibility=hidden -mno-red-zone -fno-asynchronous-unwind-tables -fno-stack-protector -fno-builtin -fno-math-errno -fno-jump-tables -fno-tree-vectorize -mno-avx -fcf-protection=none -c $riSrc -o $riObj
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+ld.lld -T $riLd -o $riElf $riObj
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+llvm-objcopy -O binary -j .text $riElf $riBin
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+& $py $riGen $riBin $riHdr
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+$riBytes = [System.IO.File]::ReadAllBytes($riBin)
+$riLen = $riBytes.Length
+Write-Host "Inject cave: $riLen bytes (at RVA 0xE882800)"
 
 # Rebuild the embedded signature table from the canonical .txt
 & $py (Join-Path $srcDir 'sigs\mk_sig_h.py') `
       (Join-Path $srcDir 'sigs\PPSA38500-01.002.001.txt') `
       (Join-Path $srcDir 'sig_table.h')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Regenerate the embedded player ELF header from the freshly built player
+$plElf = Join-Path $srcDir 'radio\vi-radio-pl.elf'
+if (-not (Test-Path $plElf)) {
+    Write-Error "Player ELF not found: $plElf - run src\radio\player\build_player.ps1 first"
+    exit 1
+}
+& $py (Join-Path $srcDir 'gen_vi_radio_elf_h.py') `
+      $plElf `
+      'vi_radio_elf' `
+      (Join-Path $srcDir 'vi_radio_elf.h')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$plHdrSize = (Get-Item (Join-Path $srcDir 'vi_radio_elf.h')).Length
+Write-Host "Player ELF header: vi_radio_elf.h ($plHdrSize bytes)"
 
 # Verify jump targets in patches.h (catches M3.2 stale site jumps)
 & $py (Join-Path $srcDir 'verify_jumps.py')
@@ -51,7 +117,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Whole-payload own-block reference check: vipatch.c arrays, generated headers
-# (ri_cave.h / iconpick2.h / ri_iconhook.h / textfix.h), asm, radioinject *.ld,
+# (ri_cave.h / iconpick2.h / cover_worker_cave.h), asm, radioinject *.ld,
 # bootstrap and any literal old-block address (catches the RI_BLANK_JMP class).
 & $py (Join-Path $srcDir 'verify_payload_refs.py')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -127,6 +193,12 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if (Get-Command file -ErrorAction SilentlyContinue) { file $out }
 
 # Build-integrity guard: generated headers must match the source hook blob and
-# vi-radio.elf must embed the current icon hook (not a stale textfix.h blob).
+# the payload must embed the current icon hook (not a stale textfix.h blob).
 & $py (Join-Path $srcDir 'verify_generated.py') $out
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Freshness guard: generated cave headers must not be older than their sources
+& $py (Join-Path $srcDir 'verify_ri_cave.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Write-Host "Payload: $(Split-Path $out -Leaf)"

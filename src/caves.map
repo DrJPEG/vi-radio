@@ -17,12 +17,13 @@
 # Mandy/Vicky replaces Lucia, Ultrawide 21:9 + 32:9, FOV, Weather fix, Gyro aim + Gyro aim XML, Freecam,
 # 120 Hz, No Bloom, Color filter, Unlock hidden settings) were released by that strip; those ranges are
 # now free and are documented as free in docs/COEXISTENCE.md. Only the Custom radio (gCRG) payload keeps
-# reservations here (plus the two infrastructure rows noted below: the block base and TC_LO).
+# reservations here (plus the infrastructure row noted below: the block base).
 #
 # zone | start     | end (excl.) | owner                  | excl     | note
-text   | 0x8F69300 | 0x8F69340   | Custom radio           |          | vipatch.c TC_LO: only the start bound of the adaptive icon-hook text-padding scan window (0x8F69300..0x8F6C000) is referenced; no cave lives here
+own    | 0xE880010 | 0xE880210   | Custom radio           |          | cover worker probe: worker entry + control block, 512 B (P3-B step 5.2a/5.2b)
+own    | 0xE885000 | 0xE895040   | Custom radio           |          | cover worker request block + pixel buffer (control 64 B + 128x128 RGBA 65536 B = 65600 B) (P3-B step 5.2b)
 # freed by O6: g_names names cave A + owntab lookup moved to the own block
-text   | 0x8F6AE70 | 0x8F6AFE0   | Custom radio           |          | radioinject/icon.ld icon hook, 328 B used. Stays here: in the own block the game closed on wheel scroll (it starts a game thread)
+# freed by P3-B item 6: legacy icon hook retired (was 0x8F6AE70..0x8F6AFE0, 328 B)
 # freed by O6: g_names cave B moved to the own block
 #
 # freed by O6/NG: g_names row records moved to the own block (0xE887F00..)

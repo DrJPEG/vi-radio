@@ -48,7 +48,7 @@ WAV** files in `/data/vi-radio/music/` (the legacy `/data/vi-patch/radio/` path 
 
 ## Install
 
-1. Load `vi-radio.elf` with your payload manager, **before** you start the game.
+1. Load `vi-radio-v0.4.0-dev.elf` with your payload manager, **before** you start the game.
 2. Put your music in place (see **Custom Radio** above).
 3. Start the game, get in a car, open the radio wheel and pick **Custom**.
 
@@ -91,6 +91,6 @@ payload and XML authors can coexist.
 - **lowbit's viradio** - the wheel-only skip, live broadcast and loudness ideas.
 - **ps5-payload-sdk** (ps5-payload-dev) - the toolchain.
 
-- **Payload:** `vi-radio.elf` - a standalone ELF, loaded through the PS5 payload loader.
+- **Payload:** `vi-radio-v<version>.elf` (e.g. `vi-radio-v0.4.0-dev.elf`) - a standalone ELF, loaded through the PS5 payload loader. The version comes from `src/version.h` (`VI_RADIO_VERSION`).
 - **Config / data:** `/data/vi-radio/`.
 - **Licence:** GNU GPL v3 (see `LICENSE`).

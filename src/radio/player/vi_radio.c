@@ -20,6 +20,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/syscall.h>
 #include <sys/user.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -893,6 +894,7 @@ done:
 }
 
 int main(void) {
+    syscall(SYS_thr_set_name, -1, "vi-radio-pl.elf");   /* distinct identity: payload managers must see the player, not the loader default */
     mkdir("/data/vi-radio", 0777);
     mkdir(DIR_, 0777);
     g_log = fopen(DIR_ "/radio.log", "w");

@@ -49,6 +49,8 @@ OWN_CAVE_ENTRIES = {
     0xE882170,
     # Custom radio other caves
     0xE882300, 0xE882400, 0xE882800, 0xE882C00, 0xE882C80, 0xE882D00,
+    # Cover worker probe (P3-B step 5.2a) - worker entry at 0xE880030 (after 32B control block at 0xE880010)
+    0xE880030,
 }
 
 # Groups that live in the own block and must have all crossing refs correctly transformed

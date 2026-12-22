@@ -89,18 +89,15 @@ BLOBS = [
     ("iconpick2.h IP2_CAVE_HEX", 0xE882D00, "block",
      read_hex(os.path.join(HERE, "iconpick2.h"), r'IP2_CAVE_HEX "([0-9a-f]+)"'),
      {0x2402FB8, 0x2402FE0}),
-    # ri_iconhook.h runs in the eboot text padding (game-side): local branches stay in
-    # the blob, crossing refs go into the NEW block, the two calls are game code.
-    ("ri_iconhook.h RI_ICONHOOK_HEX", 0x8F6AE70, "game",
-     read_hex(os.path.join(HERE, "ri_iconhook.h"), r'RI_ICONHOOK_HEX\[\] = "([0-9a-f]+)"'),
-     {0x8EE1900, 0x8EF1290}),
+    # cover worker cave (P3-B step 5.2a) - block-side; code starts at 0xE880030 (after 32B control block at 0xE880010)
+    ("cover_worker_cave.h CW_CAVE_HEX", 0xE880030, "block",
+     read_hex(os.path.join(HERE, "cover_worker_cave.h"), r'CW_CAVE_HEX\[\] = "([0-9a-f]+)"'),
+     set()),
     # vipatch.c inline arrays
     ("vipatch.c RI_BLANK_CODE", 0xE882400, "block",
      read_c_array(VIPATCH, "RI_BLANK_CODE"), set()),
     ("vipatch.c RI_BLANK_JMP", 0x1B482B0, "game",
      read_c_array(VIPATCH, "RI_BLANK_JMP"), set()),
-    ("vipatch.c IC_NAMES_JMP", 0x1F6B340, "game",
-     read_c_array(VIPATCH, "IC_NAMES_JMP"), set()),
     ("vipatch.c IP_SITE_NEW", 0x2402FB0, "game",
      read_c_array(VIPATCH, "IP_SITE_NEW"), set()),
     # own-block bootstrap (self-relative; base irrelevant, scan absolutes)
@@ -271,25 +268,6 @@ def scan_textfix(errors):
     path = os.path.join(HERE, "textfix.h")
     if not os.path.exists(path):
         return
-    txt = open(path, encoding="ascii").read()
-    for target in re.findall(r"\{\s*0x[0-9a-fA-F]+,\s*0x[0-9a-fA-F]+,\s*\d+,\s*0x([0-9a-fA-F]+)\s*\}", txt):
-        t = int(target, 16)
-        if in_old(t):
-            errors.append(f"textfix.h: fixup target {t:#x} in OLD OWN BLOCK (stale, need +{DELTA:#x})")
-    # consistency: a fresh mk_textfix derivation must match the committed table
-    try:
-        import mk_textfix
-        want = mk_textfix.emit()[0]
-        have = open(path, encoding="ascii").read()
-        if want != have:
-            # only the fix table matters; compare target tuples
-            wt = re.findall(r"\{(0x[0-9a-fA-F]+),(0x[0-9a-fA-F]+),(\d+),(0x[0-9a-fA-F]+)\}", want)
-            ht = re.findall(r"\{(0x[0-9a-fA-F]+),(0x[0-9a-fA-F]+),(\d+),(0x[0-9a-fA-F]+)\}", have)
-            if [t[-1].lower() for t in wt] != [t[-1].lower() for t in ht]:
-                errors.append("textfix.h: fixup targets differ from mk_textfix derivation "
-                              "(ri_iconhook.h and textfix.h are out of sync)")
-    except Exception as ex:                       # noqa: BLE001
-        errors.append(f"textfix.h: could not re-derive fixups ({ex})")
 
 
 # ----------------------------------------------------------------------------- patches.h
@@ -338,7 +316,7 @@ def scan_literals(errors):
 
 def scan_ld(errors):
     d = os.path.join(HERE, "radioinject")
-    for f in ("link.ld", "icon.ld"):
+    for f in ("link.ld", "cover_worker.ld"):
         p = os.path.join(d, f)
         if not os.path.exists(p):
             continue
@@ -354,7 +332,6 @@ def main():
     BLOBS[-1] = ("own_bootstrap.c BM_BOOTSTRAP", None, "data", load_bootstrap(), set())
     for name, base, side, data, allow in BLOBS:
         scan_blob(name, base, side, data, allow, errors)
-    scan_textfix(errors)
     scan_patches(errors)
     scan_ld(errors)
     scan_literals(errors)
@@ -368,7 +345,7 @@ def main():
         print(f"\nFAIL: {len(errors)} whole-payload reference error(s)", file=sys.stderr)
         return 1
     nblobs = sum(1 for b in BLOBS if b[3] is not None)
-    print(f"  PASS: {nblobs} blobs + textfix.h + patches.h + sigs + "
+    print(f"  PASS: {nblobs} blobs + patches.h + sigs + "
           f"{len(REF_BLOBS)} ref-invariants + asm/ld/literals clean")
     return 0
 

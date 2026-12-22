@@ -44,6 +44,161 @@
 #include "sig_table.h"
 #include "text_store.h"
 
+/* Default VI icon (128x128 RGBA) for Custom radio wheel; used when folder cover is missing.
+   Generated from icon/custom-icon-flat.rgba; formerly in src/ri_icon.h (deleted in P3 item 6). */
+static const unsigned char RI_ICON_RGBA[65536] = {
+  59,86,100,255,73,91,100,255,95,100,100,255,99,100,100,255,87,96,100,255,93,98,100,255,99,100,100,255,97,100,100,255,
+  95,99,100,255,90,99,100,255,91,100,100,255,90,96,99,255,73,88,99,255,66,88,99,255,91,99,100,255,99,100,100,255,
+  100,100,100,255,100,100,100,255,96,99,100,255,86,96,100,255,86,96,100,255,80,92,100,255,77,95,100,255,52,78,98,255,
+  36,72,100,255,36,73,100,255,36,73,100,255,35,72,100,255,33,71,100,255,33,71,100,255,31,71,100,255,31,70,100,255,
+  31,70,100,255,31,69,100,255,29,69,100,255,29,69,100,255,28,68,100,255,27,68,100,255,26,68,101,255,26,68,101,255,
+  26,67,101,255,25,67,101,255,26,68,102,255,28,70,104,255,30,72,106,255,32,74,108,255,34,75,110,255,36,77,111,255,
+  38,79,113,255,39,80,114,255,40,81,114,255,40,81,112,255,41,80,110,255,61,98,126,255,94,126,146,255,140,154,163,255,
+  176,181,182,255,192,196,197,255,202,207,211,255,196,208,217,255,214,224,229,255,215,228,234,255,234,238,239,255,245,243,243,255,
+  245,243,243,255,242,240,240,255,236,235,235,255,230,230,230,255,219,220,223,255,210,211,212,255,197,198,198,255,182,182,181,255,
+  166,166,165,255,147,147,147,255,126,127,127,255,107,110,111,255,104,110,112,255,109,115,116,255,112,115,115,255,110,113,113,255,
+  103,108,111,255,110,110,110,255,108,108,108,255,107,107,107,255,105,105,105,255,92,100,103,255,43,72,98,255,38,72,100,255,
+  48,77,99,255,46,74,97,255,26,66,95,255,16,62,97,255,15,62,99,255,15,60,99,255,15,60,99,255,15,60,98,255,
+  15,60,99,255,14,59,98,255,14,59,96,255,14,60,95,255,14,60,95,255,13,60,95,255,13,60,98,255,14,61,99,255,
+  12,59,98,255,11,59,99,255,11,59,99,255,11,59,99,255,11,58,98,255,11,58,98,255,11,58,100,255,11,58,100,255,
+  11,58,98,255,11,57,97,255,10,56,98,255,11,56,99,255,11,57,99,255,11,57,99,255,10,58,99,255,10,57,98,255,
+  10,57,98,255,9,56,98,255,9,56,98,255,9,56,98,255,9,55,98,255,9,56,97,255,9,56,97,255,9,56,97,255,
+  49,82,100,255,54,85,100,255,65,89,100,255,66,89,100,255,57,83,100,255,71,91,100,255,86,98,100,255,75,91,99,255,
+  66,87,99,255,65,89,100,255,71,90,100,255,90,98,100,255,100,100,100,255,99,100,100,255,100,100,100,255,100,100,100,255,
+  100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,99,100,100,255,97,100,100,255,77,89,98,255,
+  52,77,100,255,46,78,100,255,45,77,100,255,43,75,100,255,40,74,100,255,35,72,100,255,34,71,100,255,33,71,100,255,
+  33,71,100,255,33,71,100,255,31,70,100,255,31,70,101,255,30,70,101,255,30,71,102,255,30,70,102,255,30,70,104,255,
+  29,70,105,255,30,71,106,255,31,73,107,255,32,75,109,255,34,78,112,255,36,80,114,255,38,81,115,255,38,80,111,255,
+  55,94,122,255,88,126,152,255,119,156,180,255,148,186,211,255,173,213,237,255,186,220,242,255,206,229,243,255,241,244,244,255,
+  245,245,245,255,242,243,243,255,239,240,242,255,240,241,243,255,243,243,243,255,238,241,242,255,243,242,242,255,244,242,241,255,
+  242,240,239,255,241,240,239,255,240,239,240,255,235,239,241,255,224,237,243,255,244,244,245,255,246,245,245,255,246,245,243,255,
+  245,244,245,255,245,245,246,255,226,238,243,255,195,218,234,255,160,189,204,255,137,166,178,255,114,142,152,255,88,108,122,255,
+  76,95,109,255,110,114,115,255,111,114,114,255,97,107,112,255,100,108,110,255,98,106,108,255,67,91,105,255,31,71,101,255,
+  26,65,100,255,34,71,97,255,27,66,98,255,20,62,100,255,18,62,100,255,16,61,99,255,16,62,99,255,16,61,100,255,
+  16,61,99,255,16,62,99,255,17,62,96,255,41,76,95,255,61,86,98,255,40,72,92,255,26,66,97,255,15,61,97,255,
+  13,61,99,255,13,60,99,255,12,60,99,255,12,60,99,255,12,60,99,255,12,60,99,255,12,60,99,255,12,59,99,255,
+  11,59,99,255,11,59,99,255,11,58,98,255,11,59,99,255,11,58,100,255,12,59,100,255,11,59,99,255,11,58,98,255,
+  11,58,98,255,11,57,98,255,11,57,98,255,11,58,98,255,11,57,98,255,11,57,97,255,11,57,97,255,11,58,98,255,
+  46,80,100,255,47,82,100,255,50,80,100,255,49,80,100,255,48,80,100,255,50,81,100,255,55,86,100,255,56,85,100,255,
+  54,83,100,255,53,82,100,255,55,81,100,255,85,96,100,255,100,100,100,255,100,100,100,255,100,100,100,255,96,99,100,255,
+  92,98,100,255,96,100,100,255,99,100,100,255,87,97,100,255,78,94,100,255,75,93,100,255,94,99,100,255,97,100,100,255,
+  78,95,100,255,68,88,100,255,57,81,100,255,54,79,100,255,53,80,100,255,45,76,100,255,38,72,99,255,34,72,100,255,
+  33,72,100,255,33,72,100,255,33,72,101,255,33,72,101,255,31,71,102,255,33,72,103,255,28,63,91,255,31,70,101,255,33,74,107,255,
+  34,76,110,255,35,78,112,255,37,81,115,255,38,82,114,255,41,82,113,255,76,115,143,255,117,156,181,255,159,199,222,255,
+  177,218,242,255,179,220,242,255,177,219,241,255,175,218,241,255,176,219,239,255,193,222,239,255,223,237,242,255,237,237,237,255,
+  232,232,231,255,223,225,225,255,206,214,218,255,208,212,214,255,216,215,215,255,216,215,215,255,215,215,215,255,214,213,213,255,
+  212,211,211,255,202,211,213,255,189,209,214,255,180,205,215,255,176,206,215,255,209,216,218,255,221,220,221,255,224,228,229,255,
+  220,234,238,255,217,235,242,255,195,225,239,255,188,221,240,255,187,224,241,255,187,224,242,255,188,223,242,255,194,221,242,255,
+  178,202,220,255,156,172,179,255,102,128,141,255,57,86,112,255,60,92,114,255,68,95,114,255,78,101,112,255,60,91,109,255,
+  66,87,103,255,94,103,106,255,90,99,104,255,52,79,98,255,21,65,100,255,18,64,100,255,17,64,100,255,19,62,98,255,
+  17,63,100,255,18,63,100,255,38,74,97,255,96,100,100,255,100,100,100,255,99,100,100,255,73,94,100,255,25,67,96,255,
+  13,62,100,255,14,61,99,255,13,62,98,255,14,61,99,255,13,60,97,255,13,60,99,255,13,61,99,255,14,60,100,255,
+  13,60,99,255,13,60,98,255,12,60,98,255,12,60,98,255,12,60,100,255,12,59,100,255,11,59,99,255,12,60,100,255,
+  12,59,100,255,12,59,99,255,13,58,100,255,13,58,100,255,11,59,99,255,12,59,99,255,12,60,99,255,12,59,99,255,
+  44,79,100,255,44,80,100,255,46,79,100,255,47,80,100,255,48,80,100,255,47,81,100,255,49,81,100,255,49,82,100,255,
+  49,81,100,255,48,80,100,255,56,81,100,255,85,96,100,255,99,100,100,255,98,100,100,255,86,95,100,255,68,85,99,255,
+  62,84,100,255,64,86,99,255,66,89,100,255,62,86,100,255,55,80,100,255,55,80,100,255,56,80,99,255,60,85,100,255,
+  70,87,100,255,96,100,100,255,84,95,100,255,74,92,100,255,65,86,100,255,50,78,100,255,35,65,89,255,31,67,92,255,
+  33,71,98,255,35,75,102,255,33,76,102,255,33,69,96,255,19,38,57,255,11,34,57,255,34,74,102,255,38,81,113,255,
+  38,83,115,255,40,82,112,255,79,119,146,255,129,169,192,255,172,214,237,255,179,222,243,255,178,221,242,255,182,223,243,255,
+  181,222,241,255,181,222,241,255,175,214,231,255,155,195,213,255,154,193,209,255,166,198,210,255,180,201,206,255,208,207,207,255,
+  211,210,210,255,192,206,209,255,183,203,211,255,195,213,216,255,214,218,218,255,214,217,217,255,188,209,215,255,190,211,215,255,
+  187,210,216,255,167,202,215,255,162,202,215,255,164,203,218,255,168,205,219,255,178,210,217,255,195,212,215,255,169,199,211,255,
+  155,192,207,255,155,192,207,255,159,195,210,255,165,199,214,255,170,204,219,255,184,215,230,255,204,230,242,255,215,232,240,255,
+  205,227,238,255,202,226,239,255,187,220,239,255,178,214,236,255,137,169,191,255,88,121,145,255,55,90,111,255,93,110,115,255,
+  114,114,114,255,111,111,111,255,108,109,109,255,93,104,106,255,48,79,99,255,51,81,97,255,75,91,101,255,79,91,101,255,
+  40,74,98,255,24,65,98,255,28,68,96,255,84,96,99,255,100,100,100,255,100,100,100,255,73,90,98,255,29,67,97,255,
+  16,63,100,255,15,63,100,255,15,63,99,255,14,63,98,255,14,62,99,255,14,62,100,255,14,62,100,255,14,62,100,255,
+  14,61,100,255,14,60,97,255,14,61,97,255,14,60,98,255,14,60,100,255,14,61,100,255,14,61,100,255,13,60,99,255,
+  13,60,99,255,13,60,99,255,13,59,100,255,13,59,100,255,12,60,100,255,13,60,100,255,14,60,98,255,16,60,97,255,
+  44,79,100,255,45,79,100,255,45,79,100,255,47,81,100,255,48,82,100,255,48,82,100,255,48,81,100,255,49,81,100,255,
+  49,81,100,255,50,83,100,255,55,84,100,255,73,93,100,255,79,94,100,255,71,90,100,255,61,83,100,255,57,82,100,255,
+  53,82,100,255,51,81,100,255,51,82,100,255,51,81,100,255,51,80,100,255,50,79,100,255,47,78,100,255,49,80,100,255,
+  76,92,100,255,99,100,100,255,100,100,100,255,100,100,100,255,97,100,100,255,81,96,100,255,60,84,101,255,41,73,98,255,32,67,92,255,
+  30,66,90,255,30,68,91,255,17,42,64,255,1,7,25,255,32,59,81,255,26,67,91,255,25,68,93,255,55,96,120,255,
+  118,157,179,255,171,212,232,255,182,223,244,255,182,224,244,255,182,223,243,255,184,225,243,255,174,215,233,255,161,202,219,255,
+  150,192,209,255,145,188,204,255,154,195,210,255,160,200,214,255,163,203,216,255,175,207,216,255,191,210,213,255,218,216,216,255,
+  210,216,216,255,188,209,217,255,188,209,216,255,179,204,212,255,182,208,214,255,186,210,214,255,176,211,216,255,167,201,215,255,
+  165,204,212,255,164,205,217,255,158,204,216,255,159,204,217,255,160,203,217,255,171,206,216,255,192,216,217,255,165,204,215,255,
+  151,195,211,255,150,195,211,255,148,191,207,255,148,191,205,255,156,196,210,255,168,200,210,255,187,204,208,255,210,212,213,255,
+  214,218,221,255,223,231,235,255,190,218,235,255,180,216,236,255,182,217,237,255,186,222,241,255,177,211,228,255,166,176,179,255,
+  127,127,127,255,113,113,113,255,99,107,113,255,84,99,110,255,105,108,109,255,106,107,107,255,105,105,105,255,103,103,103,255,
+  100,102,102,255,55,82,98,255,28,68,98,255,47,75,97,255,94,99,100,255,100,100,100,255,92,99,100,255,52,82,99,255,
+  25,66,99,255,19,63,99,255,17,64,100,255,17,63,99,255,16,63,98,255,16,63,99,255,16,62,98,255,17,63,98,255,
+  17,64,100,255,18,65,100,255,20,64,100,255,20,66,100,255,20,67,100,255,17,64,99,255,17,62,98,255,16,61,97,255,
+  15,61,98,255,15,61,97,255,15,60,97,255,15,61,97,255,14,61,96,255,15,61,96,255,32,69,98,255,49,80,100,255,
+  44,79,100,255,44,79,100,255,45,79,100,255,47,81,100,255,48,82,100,255,48,82,100,255,49,81,100,255,49,82,100,255,
+  51,83,100,255,53,84,100,255,56,85,100,255,61,87,100,255,62,87,100,255,58,85,100,255,55,84,100,255,54,84,100,255,
+  52,83,100,255,52,83,100,255,53,84,100,255,52,82,100,255,49,81,100,255,48,80,100,255,47,79,100,255,47,79,100,255,
+  56,84,100,255,86,98,100,255,101,101,101,255,101,101,101,255,102,102,102,255,94,103,104,255,66,92,106,255,58,91,107,255,
+  55,90,111,255,28,49,65,255,24,43,59,255,84,117,137,255,161,197,215,255,190,227,245,255,187,225,243,255,188,226,243,255,
+  186,222,238,255,170,206,220,255,159,197,208,255,158,197,209,255,163,203,217,255,163,203,217,255,163,203,216,255,163,203,216,255,
+  166,206,218,255,172,212,223,255,179,214,226,255,191,218,229,255,219,230,230,255,207,229,231,255,210,228,231,255,204,228,229,255,
+  192,219,223,255,190,219,224,255,196,225,231,255,194,225,233,255,189,223,233,255,189,223,234,255,184,221,234,255,178,219,234,255,
+  171,218,234,255,169,218,234,255,172,220,235,255,171,220,235,255,172,221,235,255,171,221,235,255,172,220,234,255,171,218,233,255,
+  167,215,230,255,170,218,232,255,172,218,231,255,172,218,230,255,171,216,228,255,172,213,226,255,189,218,224,255,220,221,221,255,
+  221,219,219,255,201,213,217,255,170,202,214,255,168,203,217,255,160,197,209,255,160,196,209,255,176,206,220,255,231,237,240,255,
+  242,243,244,255,242,243,245,255,241,243,246,255,212,215,217,255,146,147,148,255,112,111,111,255,106,114,115,255,88,101,111,255,
+  94,104,108,255,103,105,106,255,104,104,104,255,102,102,102,255,100,101,101,255,99,100,101,255,100,100,100,255,100,100,100,255,
+  86,96,100,255,71,91,99,255,42,76,99,255,30,68,100,255,28,68,99,255,73,90,99,255,100,100,100,255,98,100,100,255,
+  51,80,99,255,22,67,99,255,23,66,100,255,21,65,100,255,21,66,100,255,20,65,100,255,20,65,100,255,21,65,100,255,
+  21,66,100,255,20,65,100,255,19,65,100,255,20,65,100,255,22,64,100,255,27,67,98,255,66,85,99,255,97,100,100,255,
+  48,82,100,255,47,81,100,255,48,81,100,255,49,81,100,255,50,83,100,255,51,83,100,255,51,83,100,255,51,82,100,255,
+  51,82,100,255,51,82,100,255,50,82,100,255,50,82,100,255,50,83,100,255,50,82,100,255,49,81,100,255,48,80,100,255,
+  49,82,100,255,54,84,100,255,57,86,100,255,54,83,100,255,50,82,100,255,48,80,100,255,48,80,100,255,48,80,100,255,
+  50,80,100,255,80,95,101,255,100,102,102,255,103,103,103,255,105,105,105,255,94,105,108,255,67,92,111,255,62,93,114,255,
+  56,90,112,255,93,123,141,255,179,204,214,255,205,232,244,255,192,228,242,255,190,228,243,255,182,218,233,255,162,198,212,255,
+  155,193,206,255,162,202,215,255,165,206,216,255,167,206,217,255,168,207,219,255,169,209,221,255,172,211,224,255,175,215,227,255,
+  179,220,230,255,179,221,232,255,180,222,233,255,177,215,229,255,176,214,226,255,177,217,230,255,177,219,231,255,185,222,231,255,
+  188,221,228,255,188,221,228,255,191,223,231,255,193,226,235,255,194,227,236,255,191,225,237,255,183,222,236,255,169,213,229,255,
+  160,207,223,255,170,218,232,255,173,222,236,255,173,220,236,255,178,222,237,255,178,222,236,255,175,221,235,255,174,220,235,255,
+  170,216,235,255,167,215,232,255,173,220,235,255,175,221,237,255,200,233,237,255,208,233,236,255,181,222,234,255,171,216,234,255,
+  171,217,236,255,166,216,235,255,159,210,232,255,162,213,234,255,163,215,234,255,163,210,232,255,175,218,230,255,
+  163,212,229,255,158,208,228,255,151,202,228,255,145,196,221,255,161,207,230,255,169,215,236,255,168,216,236,255,173,219,236,255,
+  175,219,237,255,177,221,238,255,181,224,238,255,195,227,238,255,202,228,238,255,195,225,237,255,185,223,236,255,182,222,234,255,
+  193,224,230,255,216,226,226,255,222,221,220,255,217,214,213,255,214,211,210,255,205,201,200,255,212,208,207,255,238,234,233,255,
+  243,240,239,255,245,244,243,255,227,225,225,255,141,140,140,255,114,114,114,255,113,113,113,255,109,109,109,255,101,105,106,255,
+  96,102,104,255,101,102,102,255,94,100,101,255,60,83,98,255,53,78,98,255,54,81,97,255,56,80,96,255,65,80,96,255,
+  88,94,100,255,97,99,100,255,100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,
+  98,99,100,255,99,100,100,255,97,100,100,255,55,80,97,255,48,80,98,255,45,77,98,255,66,88,100,255,95,99,100,255,
+  54,84,100,255,53,84,100,255,52,83,100,255,52,83,100,255,51,83,100,255,50,83,100,255,49,82,100,255,48,81,100,255,
+  46,80,100,255,46,80,100,255,46,80,100,255,44,79,100,255,44,79,100,255,43,80,100,255,43,80,100,255,43,79,100,255,
+  44,79,100,255,46,80,100,255,47,79,100,255,49,80,101,255,47,80,101,255,48,82,102,255,50,84,104,255,52,88,107,255,
+  56,93,110,255,58,94,115,255,63,96,114,255,136,167,182,255,199,232,243,255,193,229,239,255,195,231,239,255,179,209,218,255,
+  163,195,202,255,192,211,212,255,214,215,215,255,214,218,217,255,226,223,223,255,227,227,226,255,207,228,228,255,190,225,232,255,
+  185,225,234,255,175,222,233,255,169,216,229,255,170,216,232,255,159,212,232,255,154,209,230,255,147,205,226,255,153,208,229,255,
+  156,208,228,255,153,205,224,255,151,203,222,255,162,211,228,255,161,209,228,255,162,211,230,255,165,215,234,255,172,220,237,255,
+  172,220,236,255,174,220,236,255,175,222,237,255,179,223,238,255,178,222,238,255,178,222,238,255,174,220,237,255,171,216,237,255,
+  166,214,236,255,163,213,236,255,164,213,235,255,167,215,236,255,166,215,236,255,163,216,235,255,154,209,229,255,154,202,226,255,
+  163,211,229,255,164,213,235,255,157,208,232,255,158,209,233,255,160,211,234,255,158,207,231,255,167,211,233,255,174,215,236,255,
+  200,227,236,255,205,230,237,255,207,230,236,255,204,227,236,255,199,224,235,255,197,225,235,255,190,223,235,255,203,230,236,255,
+  221,235,235,255,233,233,232,255,229,226,225,255,223,220,219,255,214,211,210,255,211,207,206,255,214,209,208,255,205,200,199,255,
+  219,216,215,255,243,240,240,255,245,244,243,255,227,225,225,255,123,122,122,255,115,115,115,255,110,110,110,255,106,106,106,255,
+  103,103,103,255,102,102,102,255,101,101,101,255,100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,
+  100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,100,100,100,255,
+  51,82,100,255,51,82,100,255,51,83,100,255,49,82,100,255,47,82,100,255,46,82,100,255,46,81,100,255,47,81,100,255,
+  49,83,100,255,48,82,100,255,45,79,100,255,42,79,100,255,42,79,100,255,42,79,100,255,42,79,100,255,42,79,100,255,
+  43,78,100,255,50,81,101,255,61,88,102,255,73,96,103,255,81,97,105,255,66,94,109,255,57,92,113,255,57,93,113,255,
+  110,140,153,255,204,233,241,255,209,238,246,255,204,234,241,255,188,217,222,255,169,202,207,255,179,211,215,255,172,211,214,255,
+  178,218,220,255,187,221,221,255,188,223,223,255,187,229,229,255,183,230,231,255,186,226,231,255,187,226,232,255,183,225,233,255,
+  175,220,231,255,168,219,231,255,168,219,233,255,160,213,231,255,146,207,228,255,143,204,226,255,141,202,224,255,145,203,224,255,
+  159,213,232,255,157,212,232,255,156,210,231,255,161,215,234,255,156,211,232,255,154,205,230,255,157,207,232,255,162,213,235,255,
+  163,214,235,255,212,231,235,255,228,234,234,255,220,235,235,255,202,230,235,255,177,217,234,255,158,207,234,255,152,205,232,255,
+  154,205,233,255,142,200,232,255,146,202,231,255,151,203,231,255,154,205,232,255,165,214,235,255,184,220,235,255,172,203,219,255,
+  168,200,216,255,188,211,223,255,202,229,237,255,190,221,237,255,209,227,236,255,232,235,235,255,238,236,235,255,239,236,236,255,
+  238,235,234,255,238,235,235,255,237,234,233,255,236,232,231,255,238,235,234,255,237,234,233,255,238,234,233,255,237,234,233,255,
+  238,234,233,255,237,233,232,255,237,233,233,255,237,234,233,255,236,232,231,255,229,225,224,255,220,216,216,255,208,204,205,255,221,218,219,255,
+  235,232,236,255,234,232,239,255,143,144,151,255,104,108,115,255,98,104,110,255,93,99,105,255,88,94,99,255,81,88,95,255,
+  54,62,72,255,8,19,35,255,4,15,35,255,2,9,27,255,2,8,27,255,17,27,46,255,23,34,50,255,26,38,56,255,
+  83,97,100,255,82,98,100,255,82,98,100,255,79,96,100,255,74,93,100,255,71,94,100,255,70,94,100,255,70,94,101,255,
+  72,95,103,255,75,97,105,255,79,102,109,255,84,107,115,255,100,119,128,255,213,229,238,255,221,235,240,255,217,231,234,255,
+  191,208,210,255,198,219,220,255,198,223,222,255,196,222,221,255,213,235,235,255,214,238,237,255,220,240,240,255,222,242,242,255,
+  223,242,242,255,206,235,235,255,204,235,235,255,198,233,232,255,197,233,233,255,198,234,233,255,199,233,232,255,201,234,233,255,
+  202,234,233,255,203,233,232,255,206,232,232,255,214,232,231,255,219,233,233,255,229,234,233,255,230,234,233,255,237,234,233,255,
+  237,234,233,255,238,234,233,255,237,233,233,255,237,233,232,255,237,234,233,255,237,234,233,255,237,233,232,255,235,233,232,255,
+  207,233,232,255,203,231,231,255,229,231,230,255,237,233,233,255,237,234,233,255,237,233,233,255,237,234,233,255,237,234,233,255,
+};
+
 /* Block mapper log (from common.c) */
 void blocklog_open(void);
 void blg(const char *fmt, ...);
@@ -349,74 +504,6 @@ static int64_t now_ms(void) {
    A payload sent again while the game runs finds the block and keeps it. */
 #define OWN_RVA   0xE880000u
 #define OWN_SZ    0x40000u
-/* --- adaptive placement of the eboot-text cave (icon hook only) -------------------------------------
-   ps5-fg-ng 1.0 fills the text padding 0x8F69300..0x8F6C000 with its own pieces at launch, so our
-   usual address may be taken. We read the padding, keep 32 B clear around every non-pad run (the
-   same rule as ps5-fg-ng's cave_layout.h) and place the blob at its usual address when free, else in
-   the first free 0x40-aligned stretch. Blob bytes + fixup table come from src/mk_textfix.py
-   (textfix.h); a fix is (field offset, instruction end, size, absolute target) and the new
-   displacement is target - (dest + end). */
-#include "textfix.h"
-#define TC_LO 0x8F69300u
-#define TC_HI 0x8F6C000u
-#define TC_MARGIN 32u
-#define TC_ALIGN 0x40u
-static uint8_t  g_tc_taken[TC_HI - TC_LO];
-static uint8_t  g_tc_pad;
-static int      g_tc_done;
-static uint32_t g_tc_va[TC_NBLOB];
-static void tc_mark(uint32_t va, uint32_t len) {
-    uint32_t a = va > TC_LO + TC_MARGIN ? va - TC_MARGIN : TC_LO;
-    uint64_t e = (uint64_t)va + len + TC_MARGIN; uint32_t b = e < TC_HI ? (uint32_t)e : TC_HI;
-    for (uint32_t x = a; x < b; x++) g_tc_taken[x - TC_LO] = 1;
-}
-static int tc_free(uint32_t va, uint32_t len) {
-    for (uint32_t x = va; x < va + len; x++) if (g_tc_taken[x - TC_LO]) return 0;
-    return 1;
-}
-static int tc_build_blob(unsigned i, uint32_t dest, uint8_t *out, int cap) {
-    int k, n = hexb(TCB[i].hex, out, cap);
-    if (n != (int)TCB[i].len) return -1;
-    for (k = 0; k < TCB[i].nfix; k++) {
-        const struct tcfix *f = &TCB[i].fix[k];
-        int32_t d = (int32_t)(f->target - (uint64_t)(dest + f->end));
-        memcpy(out + f->off, &d, f->size);
-    }
-    return n;
-}
-static int tc_write_blob(uint64_t base, unsigned i, uint32_t dest) {
-    uint8_t b[512]; int n = tc_build_blob(i, dest, b, sizeof b);
-    if (n < 0) { lg("Radio text: %s hex length wrong", TCB[i].name); return -1; }
-    return phys_rw(base + dest, b, (size_t)n, 1);
-}
-static int tc_ensure(uint64_t base) {
-    static uint8_t area[TC_HI - TC_LO];
-    int cnt[256], best, k;
-    if (g_tc_done) return 1;
-    if (phys_rw(base + TC_LO, area, sizeof area, 0)) { lg("Radio text: padding unreadable: caves not placed"); return 0; }
-    memset(cnt, 0, sizeof cnt);
-    for (uint32_t i = 0; i < sizeof area; i++) cnt[area[i]]++;
-    best = 0; for (k = 1; k < 256; k++) if (cnt[k] > cnt[best]) best = k;
-    g_tc_pad = (uint8_t)best;
-    memset(g_tc_taken, 0, sizeof g_tc_taken);
-    for (uint32_t i = 0; i < sizeof area;) {
-        if (area[i] == g_tc_pad) { i++; continue; }
-        uint32_t j = i + 1, zeros = 0;
-        for (uint32_t m = i; m < sizeof area && zeros < 16; m++) { zeros = area[m] != g_tc_pad ? 0 : zeros + 1; if (area[m] != g_tc_pad) j = m + 1; }
-        tc_mark(TC_LO + i, j - i); i = j;
-    }
-    for (unsigned i = 0; i < TC_NBLOB; i++) {
-        uint32_t len = TCB[i].len, p = 0;
-        if (TCB[i].prefer >= TC_LO && TCB[i].prefer + len <= TC_HI && tc_free(TCB[i].prefer, len)) p = TCB[i].prefer;   /* usual place, no alignment needed */
-        else for (uint32_t va = TC_LO; va + len <= TC_HI; va += TC_ALIGN) if (tc_free(va, len)) { p = va; break; }
-        if (!p) { lg("Radio text: no room for %s (%u B) in the padding: radio off", TCB[i].name, len); return 0; }
-        for (uint32_t x = p; x < p + len; x++) g_tc_taken[x - TC_LO] = 1;
-        g_tc_va[i] = p;
-        lg("Radio text: %s at 0x%x (%u B)%s", TCB[i].name, p, len, p == TCB[i].prefer ? " (usual place)" : " (moved: NG owns the usual place)");
-    }
-    g_tc_done = 1;
-    return 1;
-}
 static int g_own;                             /* 1 = the block is in this game process */
 static int g_own_pending;                     /* 1 = not made yet: own_tick waits for the game to finish starting */
 static int g_own_try;                         /* own-block mapping attempts so far (this game) */
@@ -425,7 +512,6 @@ static int64_t g_own_next_t;                  /* backoff: do not try again befor
 static const int own_backoff_ms[OWN_TRIES] = { 1000, 2000, 4000, 8000, 16000, 0 };
 /* 1 = block ready, 0 = not (mods in it are skipped), -1 = libkernel not loaded yet (try again) */
 static int own_ensure(pid_t pid, uint64_t base) {
-    if (!g_tc_done) tc_ensure(base);   /* place the text caves even when the block survives from an earlier send */
 
     /* phys_rw sanity check: read the wave vtable slot 0 (base + 0xA395598) */
     {
@@ -542,6 +628,7 @@ static float g_mb_save[2];
 #include "vi_radio_elf.h"
 #define RADIO_DIR DIR_ "/music"
 #include "radio_scan.h"             /* #204: root + first-level album folders, same places the player scans */
+#include "version.h"
 static int music_present(void) {
     if (dir_has_music(RADIO_DIR)) return 1;
     // Fallback: also check old VI-Patch radio directory for backward compatibility
@@ -876,6 +963,7 @@ static void rc_pad(void) {
    index 40) unlocked onto the wheel (asset +0x1 flags &= ~0x30, asset +0xC order = last, radio +0x978 = 1 list changed);
    target = its sound id (station +0x8, 52 live). No cloned station in this mode. */
 #include "ri_cave.h"
+#include "cover_worker_cave.h"
 #define RI_CAVE  0xE882800u     /* own memory block (was 0x8F6B9A0) */
 #define RI_ST    0xE884140u
 #define RI_VT    0xA395598u
@@ -1490,34 +1578,17 @@ static void lv_tick(void) {
 }
 /* Own wheel icon (RADIO-INJECT.md sec. 7; game facts from the user's notes + our dump decode, our own code). Custom's row
    uses the donor station's icon key (The Vault). That row's texture is swapped for ours; anything failing = The Vault stays.
-   1. ri_iconhook (runs/radioinject/icon.c, 312 B at RI_ICONHOOK) is chained in front of the names cave at the text
-      lookup 0x1F6B340 (a game UI thread). Pass 1: the UI image factory 0x8EE1900(1, 1, &{128, 128}, 0, 0, 0)
-      (= RawImage::Create, format 1 RGBA) -> image, count +1. It never makes a GPU texture (+0x10 stays 0, any thread).
-   2. image +0x38 -> plane {u32 w, u32 h, u64 pitch, u64 size, u8 *data}: 128 rows of 512 B from RI_ICON_RGBA (ri_icon.h,
-      made from one .rgba file by the Makefile; /data/vi-radio/radio/icon-bgra.txt swaps R and B for a test).
-   3. Pass 2: the hook starts one helper thread (libkernel pthread_create) that calls GetTexture 0x8EF1290(image, tm)
-      (image vtable slot 22) with tm = [[0xAF8D9F0] + 0x9E80] (UI HAL's texture manager, vtable 0xA3E59A8; the other HAL
-      0xAF8D9F8 as fallback). Off the render thread that call queues the texture and waits until the render thread made it,
-      so only our helper waits. Result: [image+0x10] = texture (vtable 0xA3E5C50), [[tex+0x60]] = grcTexture (128x128).
-   4. Row of an icon key (game 0x2917FA0, read here without calling it): bucket [0xE379C10 + (key & 0xFFF) * 8], count
-      u16 [0xE377C00 + (key & 0xFFF) * 2], u64 entries whose low 41 bits == key >> 23; object = [[0xE376C00 + page * 8]] +
-      off (page = bits 41..48, off = (bits 49..63) * 8). Slot = [0xE76F230] + (u16 [object + 6] << 4): +0 texture,
-      bytes +0xC / +0xE both non-zero = in use. The row exists only after the wheel drew it once.
-   5. Never ours in the slot when the game drops it (ic_follow, every 50 ms): dropping it (loading a save) frees
-      [object + 0x18] through the streaming allocator, and ours is not from that pool -> int 0x41 / SIGBUS (issue #135).
-      Ours while playing; the game's own texture (g_ic_orig) back as soon as the game pauses (a save is loaded from the
-      pause menu) or the slot stops being in use. Only while the wheel is open was too late: the wheel takes its icon
-      when it opens, so a 50 ms poll gave ours on some opens and The Vault's on others. */
-#include "ri_icon.h"
-#include "ri_iconhook.h"
+   The self-driven cover worker (P3-B step 5.2b) replaces the legacy icon hook:
+   - No 0x1F6B340 text-lookup hook
+   - No 0x8F6AE70 eboot cave blob
+   - Cover worker runs in own block 0xE880010/0xE885000, driven by the payload
+   - Pixels written directly, texture made via helper thread in own block */
 #include "iconpick2.h"                      /* IP2_CAVE_LEN / IP2_CAVE_HEX (runs/iconhold, check_iconpick2.py ALL OK) */
-#define RI_ICONHOOK 0x8F6AE70u     /* stays in the eboot cave: moved to the own block, the game closed when the wheel was scrolled (console 2026-12-02); it starts a game thread (icon_worker) */
-#define RI_IC       0xE884190u                 /* {u32 req, u32 done, u64 img, u64 tm, u64 pthread_create, u64 tex} 0x28 B */
 #define RI_HAL_A    0xAF8D9F0u                 /* bss pointers to the two UI HALs; HAL +0x9E80 = texture manager */
 #define RI_HAL_B    0xAF8D9F8u
 #define RI_TM_VT    0xA3E59A8u                 /* texture manager vtable (RVA) */
 #define RI_TEX_VT   0xA3E5C50u                 /* UI texture vtable (RVA; VA 0xA7E5C50) */
-static int g_ic;                              /* 0 not yet, 1 waiting for the image, 3 waiting for its texture, 2 ready, -1 off */
+static int g_ic;                              /* 0 idle, 1 worker request pending, 2 all folders built, -1 off */
 static int64_t g_ic_t;
 static uint64_t g_ic_tex, g_ic_orig, g_ic_slot, g_ic_img;
 static int g_ic_wait_log;
@@ -1544,55 +1615,24 @@ static int tex_dims_ok(uint64_t t, int want128) {
     if (t < 0x100000000ull || (t & 7) || rc_rd(t + 0x38, wh, 4)) return 0;
     return want128 ? wh[0] == 0x80 && wh[1] == 0x80 : wh[0] >= 1 && wh[0] <= 4096 && wh[1] >= 1 && wh[1] <= 4096;
 }
-static uint32_t ic_va(void) { return g_tc_done ? g_tc_va[0] : 0; }   /* where the icon hook was placed */
-/* text lookup site 0x1F6B340: original prologue 55 48 89 E5 41 57 41 56 (8 bytes).
-   We patch it with a 5-byte jmp to the icon hook + 3 NOPs (8 bytes total).
-   On restore, we put back the original 8-byte prologue. */
-#define RI_TEXT_SITE       0x1F6B340u
-#define RI_TEXT_SITE_ORIG  "\x55\x48\x89\xE5\x41\x57\x41\x56"   /* 8 bytes */
-
-static void ic_site_back(void) {             /* text lookup site back to original prologue (only if it is ours) */
-    if (!g_base) return;
-    uint8_t cur[8];
-    if (phys_rw(g_base + RI_TEXT_SITE, cur, 8, 0)) return;
-    /* Check if site currently contains our jmp to the icon hook */
-    uint32_t ih = ic_va();
-    if (!ih) return;
-    int32_t our_rel = (int32_t)(ih - (RI_TEXT_SITE + 5));
-    uint8_t our_jmp[8] = { 0xE9, (uint8_t)our_rel, (uint8_t)(our_rel >> 8), (uint8_t)(our_rel >> 16), (uint8_t)(our_rel >> 24), 0x90, 0x90, 0x90 };
-    if (memcmp(cur, our_jmp, 8) == 0) {
-        /* Restore original prologue */
-        phys_rw(g_base + RI_TEXT_SITE, (void *)RI_TEXT_SITE_ORIG, 8, 1);
-        lg("Radio icon: site 0x%x restored to original prologue", RI_TEXT_SITE);
+/* validator: image +0x10 == tex, tex vtable 0xA3E5C50, [[tex+0x60]] = grcTexture 128x128 */
+static uint64_t ic_check_tex(uint64_t img, uint64_t tex) {
+    uint64_t link = 0, vt = 0, p60 = 0, g = 0;
+    if (!tex || rc_rd(img + 0x10, &link, 8) || link != tex || rc_rd(tex, &vt, 8) || vt != g_base + RI_TEX_VT ||
+        rc_rd(tex + 0x60, &p60, 8) || !p60 || rc_rd(p60, &g, 8) || !tex_dims_ok(g, 1)) {
+        lg("Radio icon: texture check failed (image %llx link %llx tex %llx vt %llx grc %llx): The Vault icon stays",
+           (unsigned long long)img, (unsigned long long)link, (unsigned long long)tex, (unsigned long long)(vt ? vt - g_base : 0),
+           (unsigned long long)g);
+        return 0;
     }
+    return g;
 }
 
-static int ic_site_hook(void) {
-    if (!g_base || !g_tc_done) return -1;
-    uint32_t ih = g_tc_va[0];   /* ICON blob is at index 0 */
-    if (!ih) return -1;
-    uint8_t cur[8];
-    if (phys_rw(g_base + RI_TEXT_SITE, cur, 8, 0)) return -1;
-    /* Already patched with our jmp? */
-    int32_t our_rel = (int32_t)(ih - (RI_TEXT_SITE + 5));
-    uint8_t our_jmp[8] = { 0xE9, (uint8_t)our_rel, (uint8_t)(our_rel >> 8), (uint8_t)(our_rel >> 16), (uint8_t)(our_rel >> 24), 0x90, 0x90, 0x90 };
-    if (memcmp(cur, our_jmp, 8) == 0) return 0;
-    /* Verify site begins with original prologue (first 5 bytes: 55 48 89 E5 41) */
-    static const uint8_t orig_prefix[5] = { 0x55, 0x48, 0x89, 0xE5, 0x41 };
-    if (memcmp(cur, orig_prefix, 5) != 0) {
-        lg("Radio icon: site 0x%x not original (got %02x%02x%02x%02x%02x), refusing to hook", RI_TEXT_SITE, cur[0], cur[1], cur[2], cur[3], cur[4]);
-        return -1;  /* fail closed */
-    }
-    /* Write our jmp + NOP padding */
-    if (phys_rw(g_base + RI_TEXT_SITE, our_jmp, 8, 1)) return -1;
-    uint8_t chk[8];
-    if (phys_rw(g_base + RI_TEXT_SITE, chk, 8, 0) || memcmp(chk, our_jmp, 8) != 0) {
-        lg("Radio icon: site 0x%x write verify failed", RI_TEXT_SITE);
-        return -1;
-    }
-    lg("Radio icon: site 0x%x hooked to 0x%x", RI_TEXT_SITE, ih);
-    return 0;
-}
+/* --- icon helpers still used by the cover-worker path (P3-B item 6) ------------------------------
+   ic_tm()          resolves the UI texture manager pointer via game memory read (HAL A/B +0x9E80)
+   ic_pthread_create()  resolves pthread_create from libkernel via dlsym
+   ic_usleep()      resolves usleep/nanosleep/sceKernelUsleep from libkernel/libc via dlsym
+   These are live (used by cover worker), NOT legacy icon-hook code. */
 static uint64_t ic_tm(void) {                 /* the UI texture manager (checked by its vtable) */
     static const uint32_t hals[2] = { RI_HAL_A, RI_HAL_B };
     for (int i = 0; i < 2; i++) {
@@ -1611,18 +1651,17 @@ static uint64_t ic_pthread_create(void) {
     for (int i = 0; i < 3 && !f; i++) if (!kernel_dynlib_handle(g_pid, libs[i], &h) && h) f = kernel_dynlib_dlsym(g_pid, h, "pthread_create");
     return (uint64_t)f;
 }
-/* validator: image +0x10 == tex, tex vtable 0xA3E5C50, [[tex+0x60]] = grcTexture 128x128 */
-static uint64_t ic_check_tex(uint64_t img, uint64_t tex) {
-    uint64_t link = 0, vt = 0, p60 = 0, g = 0;
-    if (!tex || rc_rd(img + 0x10, &link, 8) || link != tex || rc_rd(tex, &vt, 8) || vt != g_base + RI_TEX_VT ||
-        rc_rd(tex + 0x60, &p60, 8) || !p60 || rc_rd(p60, &g, 8) || !tex_dims_ok(g, 1)) {
-        lg("Radio icon: texture check failed (image %llx link %llx tex %llx vt %llx grc %llx): The Vault icon stays",
-           (unsigned long long)img, (unsigned long long)link, (unsigned long long)tex, (unsigned long long)(vt ? vt - g_base : 0),
-           (unsigned long long)g);
-        return 0;
+static uint64_t ic_usleep(void) {
+    static const char *const libs[] = { "libkernel.sprx", "libkernel_web.sprx", "libkernel_sys.sprx", "libSceLibcInternal.sprx", "libc.prx", "libSceLibcInternal.prx" };
+    static const char *const syms[] = { "usleep", "nanosleep", "sceKernelUsleep" };
+    uint32_t h = 0; intptr_t f = 0;
+    for (int li = 0; li < 6 && !f; li++) {
+        if (kernel_dynlib_handle(g_pid, libs[li], &h) || !h) continue;
+        for (int si = 0; si < 3 && !f; si++) f = kernel_dynlib_dlsym(g_pid, h, syms[si]);
     }
-    return g;
+    return (uint64_t)f;
 }
+
 #define RI_OWN_ICON 1   /* own VI icon through the image hook (ip_tick, runs/iconfix/ICONFIX.md): the slot swap
                            (ic_follow) crashed when the game unloaded the wheel icons while playing (console 2026-12-03).
                            1 = iconpick v3: ip_tick() hands the wheel our picture and ic_follow() (the old slot swap)
@@ -1644,6 +1683,10 @@ static const uint8_t *fic_pixels(int k) {     /* folder k's cover, else the VI i
     return RI_ICON_RGBA;
 }
 
+/* Cover worker request functions (P3-B step 5.2b) */
+static void cw_write_request_block(uint64_t base, int folder);
+static void cw_poll_request(uint64_t base);
+
 static void ri_icon(void) {
     static int g_ic_prev = -2;  /* DIAG: track state changes for low-rate logging */
     if (g_ic != g_ic_prev) {
@@ -1652,111 +1695,52 @@ static void ri_icon(void) {
         g_ic_prev = g_ic;
     }
     if (g_ic < 0 || !g_ri_iconkey) return;
+
+    /* Self-driven cover worker path (P3-B step 5.2b): no 0x1F6B340 write, no 0x8F6AE70 blob.
+     * State machine:
+     *  g_ic == 0: idle, start folder 0 build
+     *  g_ic == 1: request written, polling for done
+     *  g_ic == 2: all folders built, ready for ip_tick */
     if (g_ic == 0 && !g_fic_i) fic_load();                 /* first call: load folders.txt -> g_fic_n, g_fic_songs, g_fic_cover */
-    if (g_ic == 0 && g_fic_i) {                            /* next folder's picture: same steps, fresh request block */
-        uint64_t ic[5] = { 1, 0, 0, 0, 0 };
-        if (phys_rw(g_base + RI_IC, ic, sizeof ic, 1) || ic_site_hook()) { lg("Radio icon: start failed (folder %d)", g_fic_i); ic_site_back(); g_ic = -1; return; }
+
+    if (g_ic == 0 && g_fic_i < g_fic_n && g_fic_i < FIC_MAX) {
+        /* Start building folder g_fic_i via cover worker */
+        cw_write_request_block(g_base, g_fic_i);
         g_ic = 1; g_ic_t = now_ms();
-        lg("Radio icon: asking the game for folder %d's 128x128 image", g_fic_i);
+        lg("Radio cover: worker build started for folder %d", g_fic_i);
         return;
     }
-    if (g_ic == 0) {
-        uint32_t req = 0, done = 0; uint64_t img = 0, tex = 0;
-        phys_rw(g_base + RI_IC, &req, 4, 0); phys_rw(g_base + RI_IC + 4, &done, 4, 0);
-        phys_rw(g_base + RI_IC + 8, &img, 8, 0); phys_rw(g_base + RI_IC + 0x20, &tex, 8, 0);
-        if (img && done == 3) {                       /* texture made by an earlier payload in this game */
-            g_ic = -1; g_ic_img = img;
-            if (!(g_ic_tex = ic_check_tex(img, tex))) return;
-            g_ic = 2; g_ic_wait_log = 0;
-            lg("Radio icon: texture %llx from an earlier payload in this game", (unsigned long long)g_ic_tex); return;
-        }
-        if (img && (done == 2 || req == 3)) { g_ic = 3; g_ic_t = now_ms(); g_ic_img = img; lg("Radio icon: texture still pending from an earlier payload"); return; }
-        if (img && done == 1) { g_ic = 1; g_ic_t = now_ms(); lg("Radio icon: image %llx from an earlier payload in this game", (unsigned long long)img); }
-        else {
-            uint8_t cave[512], cur[512];
-            int n; uint32_t ih;
-            g_ic = -1;
-            if (!tc_ensure(g_base) || !(ih = g_tc_va[0])) { lg("Radio icon: no room for the hook in the padding: The Vault icon stays"); return; }
-            n = tc_build_blob(0, ih, cave, sizeof cave);
-            if (n <= 0 || phys_rw(g_base + ih, cur, (size_t)n, 0)) return;
-            if (memcmp(cur, cave, (size_t)n)) {
-                for (int i = 0; i < n; i++) if (cur[i] != g_tc_pad) { lg("Radio icon: hook area 0x%x not free (older icon hook? restart the game): The Vault icon stays", ih); return; }
-                if (tc_write_blob(g_base, 0, ih) || phys_rw(g_base + ih, cur, (size_t)n, 0) || memcmp(cur, cave, (size_t)n)) { lg("Radio icon: hook write failed"); return; }
-            }
-            uint64_t ic[5] = { 1, 0, 0, 0, 0 };            /* req 1, done 0 | img | tm | pthread_create | tex */
-            if (phys_rw(g_base + RI_IC, ic, sizeof ic, 1) || ic_site_hook()) { lg("Radio icon: start failed"); ic_site_back(); return; }
-            g_ic = 1; g_ic_t = now_ms();
-            lg("Radio icon: asking the game for a 128x128 image (site 0x%x -> 0x%x)", 0x1F6B340, ih);
-            return;
-        }
-    }
+
     if (g_ic == 1) {
-        uint32_t done = 0; uint64_t img = 0;
-        phys_rw(g_base + RI_IC + 4, &done, 4, 0);
-        if (!done) {
-            if (now_ms() - g_ic_t > 10000) { ic_site_back(); g_ic = -1; lg("Radio icon: no text lookup in 10 s: The Vault icon stays"); }
-            return;
+        /* Poll worker for completion */
+        cw_poll_request(g_base);
+
+        /* Check if current folder is done (g_fic_tex[g_fic_i] set by cw_poll_request) */
+        if (g_fic_i < FIC_MAX && g_fic_tex[g_fic_i]) {
+            /* Current folder done, move to next */
+            ++g_fic_i;
+            if (g_fic_i < g_fic_n && g_fic_i < FIC_MAX) {
+                g_ic = 0;  /* will start next folder on next tick */
+                lg("Radio cover: folder %d done, moving to folder %d", g_fic_i - 1, g_fic_i);
+            } else {
+                /* All folders built */
+                g_ic = 2; g_ic_wait_log = 0;
+                g_ic_img = g_fic_img[0]; g_ic_tex = g_fic_tex[0];
+                lg("Radio cover: all %d folder pictures built", g_fic_n);
+            }
+        } else {
+            /* Timeout check */
+            if (now_ms() - g_ic_t > 30000) {
+                lg("Radio cover: worker timeout for folder %d", g_fic_i);
+                g_ic = -1;
+            }
         }
-        ic_site_back();
-        g_ic = -1;
-        phys_rw(g_base + RI_IC + 8, &img, 8, 0);
-        struct { uint32_t w, h; uint64_t pitch, size, data; } d = {0};
-        uint64_t dp = 0, link = 0;
-        if (!img || rc_rd(img + 0x38, &dp, 8) || !dp || rc_rd(dp, &d, sizeof d)) { lg("Radio icon: factory gave no image (%llx): The Vault icon stays", (unsigned long long)img); return; }
-        if (d.w != 0x80 || d.h != 0x80 || d.pitch < 0x200 || d.pitch > 0x2000 || d.size < d.pitch * 128 || !d.data) {
-            lg("Radio icon: image %llx is %ux%u pitch %llu size %llu data %llx: not used", (unsigned long long)img, d.w, d.h,
-               (unsigned long long)d.pitch, (unsigned long long)d.size, (unsigned long long)d.data); return;
-        }
-        if (rc_rd(img + 0x10, &link, 8) || link) { lg("Radio icon: image %llx already has a texture %llx: not used", (unsigned long long)img, (unsigned long long)link); return; }
-        int bgra = !access(RADIO_DIR "/icon-bgra.txt", F_OK);
-        static uint8_t row[512];
-        const uint8_t *src = fic_pixels(g_fic_i < g_fic_n ? g_fic_i : 0);   /* each picture starts with ITS folder's cover */
-        g_ip_px = g_fic_i < g_fic_n ? g_fic_i : 0;
-        for (int r = 0; r < 128; r++) {               /* pixels BEFORE the texture is made: the render thread copies them */
-            memcpy(row, src + r * 512, 512);
-            if (bgra) for (int x = 0; x < 512; x += 4) { uint8_t t = row[x]; row[x] = row[x + 2]; row[x + 2] = t; }
-            /* phys_rw, not kernel_proc_copyin: when the last row crosses into a new page, copyin zeroed the heap header
-               right after the buffer and the game's allocator crashed later (console 2026-12-09) */
-            if (phys_rw(d.data + (uint64_t)r * d.pitch, row, 512, 1)) { lg("Radio icon: pixel write failed at row %d", r); return; }
-        }
-        lg("Radio icon: our 128x128 picture in image %llx (data %llx pitch %llu%s)", (unsigned long long)img,
-           (unsigned long long)d.data, (unsigned long long)d.pitch, bgra ? ", BGRA" : "");
-        uint64_t tm = ic_tm(), pc = ic_pthread_create();
-        if (!tm || !pc) { lg("Radio icon: texture manager %llx / pthread_create %llx missing: The Vault icon stays", (unsigned long long)tm, (unsigned long long)pc); return; }
-        uint64_t zero = 0; uint32_t req = 3;
-        if (phys_rw(g_base + RI_IC + 0x10, &tm, 8, 1) || phys_rw(g_base + RI_IC + 0x18, &pc, 8, 1) || phys_rw(g_base + RI_IC + 0x20, &zero, 8, 1) ||
-            phys_rw(g_base + RI_IC, &req, 4, 1) || ic_site_hook()) { lg("Radio icon: texture step start failed"); ic_site_back(); return; }
-        g_ic = 3; g_ic_t = now_ms(); g_ic_img = img;
-        lg("Radio icon: asking the render thread for the texture (helper thread, manager %llx)", (unsigned long long)tm);
         return;
     }
-    if (g_ic == 3) {
-        uint32_t done = 0; uint64_t tex = 0;
-        phys_rw(g_base + RI_IC + 4, &done, 4, 0);
-        if (done >= 2) ic_site_back();
-        if (done == 4) { g_ic = -1; lg("Radio icon: helper thread did not start: The Vault icon stays"); return; }
-        if (done != 3) {
-            int64_t el = now_ms() - g_ic_t;
-            if (done < 2 && el > 10000) { ic_site_back(); g_ic = -1; lg("Radio icon: no text lookup in 10 s (texture step): The Vault icon stays"); }
-            else if (done == 2 && el > 15000) { g_ic = -1; lg("Radio icon: texture not made in 15 s (render thread did not serve it): The Vault icon stays"); }
-            return;
-        }
-        g_ic = -1;
-        phys_rw(g_base + RI_IC + 0x20, &tex, 8, 0);
-        uint64_t g = ic_check_tex(g_ic_img, tex);
-        if (!g) { if (g_fic_i) { g_fic_n = g_fic_i; g_ic = 2; g_ic_tex = g_fic_tex[0]; g_ic_img = g_fic_img[0]; lg("Radio folders: only %d folder picture(s)", g_fic_n); } return; }
-        lg("Radio icon: texture %llx made in %lld ms, grcTexture %llx 128x128 (folder %d)", (unsigned long long)tex, (long long)(now_ms() - g_ic_t),
-           (unsigned long long)g, g_fic_i);
-        if (g_fic_i < FIC_MAX) { g_fic_img[g_fic_i] = g_ic_img; g_fic_tex[g_fic_i] = g; g_fic_ui[g_fic_i] = tex; }
-        ++g_fic_i;
-        if (g_fic_i < g_fic_n && g_fic_i < FIC_MAX) {        /* more playlists: build the next picture on a later tick */
-            g_ic = 0; g_ic_img = 0; g_ic_tex = 0; g_ic_wait_log = 0;
-            lg("Radio icon: loop n=%d i=%d: building the next folder picture", g_fic_n, g_fic_i);
-            return;
-        }
-        g_ic_img = g_fic_img[0]; g_ic_tex = g_fic_tex[0];
-        g_ic = 2; g_ic_wait_log = 0;
-        lg("Radio icon: loop n=%d i=%d: all folder pictures built", g_fic_n, g_fic_i);
+
+    if (g_ic == 2) {
+        /* All done, ip_tick will publish */
+        return;
     }
 }
 /* every 50 ms (game_loop): see 5. above. Pause = byte RVA_TIMEFLAGS + 1 != 0 (lowbit, PR #122). */
@@ -1842,8 +1826,8 @@ static int ip_alive_k(int k) {
 static void ip_fill_single(void) {          /* texture from an earlier payload in this game: one folder picture */
     int k = (g_fic_i >= 0 && g_fic_i < FIC_MAX) ? g_fic_i : 0;   /* the folder being made now */
     if (g_fic_tex[k] || !g_ic_tex) return;
-    uint64_t tex = 0; phys_rw(g_base + RI_IC + 0x20, &tex, 8, 0);
-    g_fic_img[k] = g_ic_img; g_fic_tex[k] = g_ic_tex; g_fic_ui[k] = tex;
+    /* Cover worker path: g_ic_img/g_ic_tex/g_fic_ui[k] already set by cw_poll_request */
+    g_fic_img[k] = g_ic_img; g_fic_tex[k] = g_ic_tex; g_fic_ui[k] = g_fic_ui[k];
     if (g_fic_i < 1) g_fic_i = 1;
 }
 static int ip_npics(void) { return g_fic_i < 1 ? 1 : g_fic_i > FIC_MAX ? FIC_MAX : g_fic_i; }   /* pictures made so far; 1 when there is only one (or none yet) */
@@ -1907,7 +1891,6 @@ static void ip_rebuild(void) {
     g_ic = 0; g_fic_i = 0; g_ic_tex = 0; g_ic_img = 0; g_ip_pinned = 0;          /* old objects: left as they are (leak) */
     memset(g_fic_tex, 0, sizeof g_fic_tex); memset(g_fic_img, 0, sizeof g_fic_img); memset(g_fic_ui, 0, sizeof g_fic_ui);
     uint64_t z8 = 0; phys_rw(g_base + IP_PINNED, &z8, 8, 1);
-    uint64_t zic[5] = {0}; phys_rw(g_base + RI_IC, zic, sizeof zic, 1);   /* else ri_icon would take the OLD image (done 3) */
     g_ip = 1; lg("Radio icon: our pictures were dropped by the game's UI: making them again (%d)", g_ip_rebuilds);
 }
 static void ip_tick(void) {                 /* every 250 ms (ri_tick) */
@@ -1979,6 +1962,12 @@ static void ri_keep_playable(void) {
         lg("Radio inject: Custom station +0x64C was %.3f (game's station controller): set to 1.0 rc %d, %u repairs so far", (double)v, r, repairs);
     }
 }
+/* Cover worker probe forward declarations (P3-B step 5.2a/5.2b) */
+static void cw_write_control_block(pid_t pid, uint64_t base);
+static void cw_poll_and_log(uint64_t base);
+static void cw_write_request_block(uint64_t base, int folder);
+static void cw_poll_request(uint64_t base);
+
 /* every 250 ms while the Custom radio is set up; 1 = inject test active (D3 is not used then) */
 static int ri_tick(void) {
     if (!g_ri) ri_install();
@@ -1999,6 +1988,10 @@ static int ri_tick(void) {
         lg("Radio inject: target = Custom (station %llx) sound id %u", (unsigned long long)g_ri_st, id);
     }
     ri_keep_playable();
+
+    /* Cover worker probe polling (P3-B step 5.2a) */
+    cw_poll_and_log(g_base);
+
     {   static int64_t next;
         if (now_ms() >= next) {
             next = now_ms() + 60000;
@@ -2026,8 +2019,8 @@ static int ri_tick(void) {
             if (!t0 || now - t0 >= 250) { if (t0 && now > t0) rate = (float)(uint32_t)(ms - ms0) / (float)(now - t0); t0 = now; ms0 = ms; }
             uint64_t cur = 0, em = 0;
             if (ro) { rc_rd(ro + 0xF68, &cur, 8); rc_rd(ro + 0xF90, &em, 8); }
-            lg("DIAG: lbl_on=%d radio_on=%d song=\"%.60s\" | wheel: rate=%.3f tf0=%02x tf1=%02x ro=%llx cur=%llx on=%d em=%llx",
-               g_lbl_on, radio_on, song, rate, tf[0], tf[1], (unsigned long long)ro, (unsigned long long)cur, radio_on, (unsigned long long)em);
+            lg("DIAG: lbl_on=%d radio_on=%d song=\"%.60s\" | wheel: rate=%.3f tf0=%02x tf1=%02x ro=%llx cur=%llx on=%d em=%llx ver=%s",
+               g_lbl_on, radio_on, song, rate, tf[0], tf[1], (unsigned long long)ro, (unsigned long long)cur, radio_on, (unsigned long long)em, VI_RADIO_VERSION);
         }
     }
     return 1;
@@ -2067,6 +2060,10 @@ static void own_tick(void) {
         return;
     }
     g_own_pending = 0; last_n = -1; g_own_try = 0; g_own_next_t = 0;
+
+    /* Write cover worker control block (P3-B step 5.2a) */
+    cw_write_control_block(g_pid, g_base);
+
     int ng = sizeof GROUPS / sizeof GROUPS[0], ok = 0, bad = 0;
     for (int i = 0; i < ng; i++) {
         const struct pgroup *g = &GROUPS[i];
@@ -2079,6 +2076,238 @@ static void own_tick(void) {
     }
     if (bad) notify("%d patches could not be added (see /data/vi-radio/radio.log)", bad);
 }
+
+/* Cover worker control block (P3-B step 5.2a + 5.2b fix) -- own block 0xE880010
+ * struct CW { u8 spawned; u8 alive; u16 _pad; u32 heartbeat; u64 pthread_create; u64 worker_entry; u64 sleep_fn; u64 _reserved; }
+ * Control block at CW_BASE (0xE880010), worker entry code at CW_BASE + 0x28 (after 40-byte control block) */
+#define CW_BASE 0xE880010u
+#define CW_WORKER_ENTRY_OFF 0x28u
+
+/* Cover worker request block (P3-B step 5.2b) -- own block 0xE885000
+ * struct CW_REQ { u8 req, done; u16 folder; u32 _pad; u64 factory_addr, gettex_addr, tm, img, tex; u8 pixels[65536]; }
+ * Request block at CW_REQ_BASE (0xE885000), pixel buffer follows header (64 B header + 65536 B pixels = 65600 B total) */
+#define CW_REQ_BASE 0xE885000u
+#define CW_REQ_PIXELS_OFF 0x30u
+#define CW_REQ_SIZE (0x30 + 128 * 128 * 4)
+#define FACTORY_RVA 0x8EE1900u   /* RawImage::Create */
+#define GETTEX_RVA  0x8EF1290u   /* GetTexture */
+static void cw_write_control_block(pid_t pid, uint64_t base) {
+    uint64_t pc = ic_pthread_create();
+    uint64_t sleep_fn = ic_usleep();
+    uint64_t entry = base + CW_BASE + CW_WORKER_ENTRY_OFF; /* cw_worker_entry is at cave base + 0x28 */
+    uint8_t buf[0x28] = {0};
+    buf[0] = 0; /* spawned = 0 */
+    buf[1] = 0; /* alive = 0 */
+    /* _pad at +2, +3 = 0 */
+    /* heartbeat at +4..+7 = 0 */
+    memcpy(buf + 8, &pc, 8);      /* pthread_create */
+    memcpy(buf + 16, &entry, 8);  /* worker_entry */
+    memcpy(buf + 24, &sleep_fn, 8); /* sleep_fn */
+    if (phys_rw(base + CW_BASE, buf, sizeof buf, 1)) {
+        lg("Cover worker: control block write failed");
+    } else {
+        lg("Cover worker: control block written (pthread_create=%llx, worker_entry=%llx, sleep_fn=%llx)",
+           (unsigned long long)pc, (unsigned long long)entry, (unsigned long long)sleep_fn);
+    }
+
+    /* Write cover worker cave CODE at CW_BASE + 0x28 (0xE880038) */
+    static uint8_t cw_cave[CW_CAVE_LEN];
+    hexb(CW_CAVE_HEX, cw_cave, CW_CAVE_LEN);
+    uint64_t cw_code_va = base + CW_BASE + CW_WORKER_ENTRY_OFF;
+    uint8_t cur[CW_CAVE_LEN];
+    if (phys_rw(cw_code_va, cur, CW_CAVE_LEN, 0)) {
+        lg("Cover worker: code area unreadable");
+        return;
+    }
+    if (memcmp(cur, cw_cave, CW_CAVE_LEN)) {
+        for (int i = 0; i < CW_CAVE_LEN; i++) if (cur[i]) {
+            lg("Cover worker: code area 0x%llx not free", (unsigned long long)cw_code_va);
+            return;
+        }
+        if (phys_rw(cw_code_va, cw_cave, CW_CAVE_LEN, 1) ||
+            phys_rw(cw_code_va, cur, CW_CAVE_LEN, 0) ||
+            memcmp(cur, cw_cave, CW_CAVE_LEN)) {
+            lg("Cover worker: code write failed");
+            return;
+        }
+        lg("Cover worker: code written at 0x%llx (%d bytes)", (unsigned long long)cw_code_va, CW_CAVE_LEN);
+    }
+}
+
+static void cw_poll_and_log(uint64_t base) {
+    static int last_spawned = -1, last_alive = -1, last_heartbeat = -1;
+    uint8_t buf[0x28];
+    if (phys_rw(base + CW_BASE, buf, sizeof buf, 0)) return;
+    int spawned = buf[0];
+    int alive = buf[1];
+    int heartbeat = *(uint32_t *)(buf + 4);
+    if (spawned != last_spawned) {
+        lg("Radio cover: worker spawned=%d", spawned);
+        last_spawned = spawned;
+    }
+    if (alive != last_alive) {
+        lg("Radio cover: worker alive=%d", alive);
+        last_alive = alive;
+    }
+    if (heartbeat != last_heartbeat && heartbeat > 0) {
+        lg("Radio cover: worker alive heartbeat %d", heartbeat);
+        last_heartbeat = heartbeat;
+    }
+}
+
+/* Cover worker request block write (P3-B step 5.2b): write factory addr, gettex addr, tm, and folder pixels.
+ * Two-pass protocol: this writes req=1 (pass A: create+fill). Pass B (req=2) is written later by cw_poll_request. */
+static void cw_write_request_block(uint64_t base, int folder) {
+    uint64_t factory_addr = base + FACTORY_RVA;
+    uint64_t gettex_addr = base + GETTEX_RVA;
+    uint64_t tm = ic_tm();
+    const uint8_t *px = fic_pixels(folder);
+
+    if (!tm) {
+        lg("Cover worker: no texture manager, request not written");
+        return;
+    }
+    if (!px) {
+        lg("Cover worker: no pixels for folder %d", folder);
+        return;
+    }
+
+    /* Clear request block header (req = 0 initially; published LAST after pixels) */
+    uint8_t hdr[0x30] = {0};
+    hdr[0] = 0; /* req = 0 (idle) -- will be set to 1 after pixels are written */
+    hdr[1] = 0; /* done = 0 */
+    *(uint16_t *)(hdr + 2) = (uint16_t)folder;
+    /* _pad at +4..+7 = 0 */
+    memcpy(hdr + 8, &factory_addr, 8);
+    memcpy(hdr + 16, &gettex_addr, 8);
+    memcpy(hdr + 24, &tm, 8);
+    /* img/tex at +32/+40 = 0 */
+
+    /* Write pixel buffer FIRST (65536 bytes) */
+    if (phys_rw(base + CW_REQ_BASE + CW_REQ_PIXELS_OFF, (void *)px, 128 * 128 * 4, 1)) {
+        lg("Cover worker: pixel buffer write failed");
+        return;
+    }
+
+    /* Ensure pixel buffer is visible before publishing req=1 */
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+
+    /* NOW publish the request: write header with req = 1 (pass A: create+fill) */
+    hdr[0] = 1; /* req = 1 (pass A) */
+    if (phys_rw(base + CW_REQ_BASE, hdr, sizeof hdr, 1)) {
+        lg("Cover worker: request header write failed");
+        return;
+    }
+
+    lg("Cover worker: request written for folder %d (factory=%llx gettex=%llx tm=%llx) -- pass A",
+       folder, (unsigned long long)factory_addr, (unsigned long long)gettex_addr, (unsigned long long)tm);
+}
+
+/* Write req=2 (pass B: gettexture) to existing request block. Called after pass A completes (done=1). */
+static void cw_write_req_pass_b(uint64_t base) {
+    uint8_t req = 2; /* req = 2 (pass B: gettexture) */
+    if (phys_rw(base + CW_REQ_BASE, &req, 1, 1)) {
+        lg("Cover worker: pass B req write failed");
+        return;
+    }
+    lg("Cover worker: pass B (req=2) written");
+}
+
+/* Cover worker request poll (P3-B step 5.2b): poll done flag, drive two-pass handshake.
+ * State machine (per-folder; req-free, keys off done + local phase):
+ *   Phase 0: await pass A complete -> done==1 && img
+ *   Phase 1: settle (250ms after phase 0) -> write req=2 (pass B)
+ *   Phase 2: await pass B complete -> done==2 && img && tex (success) or done==3 (fail)
+ *   On success/fail: store or log, clear request (req=0), reset phase for next folder.
+ * The worker atomically clears req when claiming; poller must not gate on req. */
+static void cw_poll_request(uint64_t base) {
+    static int last_done = -1;
+    static int phase = 0;         /* 0=await pass A, 1=settle, 2=await pass B */
+    uint8_t hdr[0x30];
+    if (phys_rw(base + CW_REQ_BASE, hdr, sizeof hdr, 0)) return;
+
+    uint8_t req = hdr[0];         /* read but NOT used for gating */
+    uint8_t done = hdr[1];
+    uint16_t folder = *(uint16_t *)(hdr + 2);
+    uint64_t img = 0, tex = 0;
+    memcpy(&img, hdr + 0x20, 8);
+    memcpy(&tex, hdr + 0x28, 8);
+
+    /* Log transitions on done-change (debounced) */
+    if (done != last_done) {
+        lg("Radio cover: worker folder %u req=%u done=%u img=%llx tex=%llx", (unsigned)folder, (unsigned)req, (unsigned)done,
+           (unsigned long long)img, (unsigned long long)tex);
+        last_done = done;
+    }
+
+    /* Detect new request: done went back to 0 (cw_write_request_block writes done=0, req=1).
+     * Reset phase so the next folder's request is picked up cleanly. */
+    if (done == 0) {
+        if (phase != 0) {
+            lg("Radio cover: new request detected for folder %u (done=0), resetting phase", (unsigned)folder);
+        }
+        phase = 0;
+        return;
+    }
+
+    switch (phase) {
+    case 0: /* Await pass A complete: done==1 && img */
+        if (done == 1 && img) {
+            phase = 1;
+            g_ic_t = now_ms();  /* Reuse g_ic_t for the settle timer */
+            lg("Radio cover: pass A done for folder %u (img=%llx), entering settle (250ms)", (unsigned)folder, (unsigned long long)img);
+        }
+        /* done==2/3 with phase=0 shouldn't happen, but ignore and wait for done=0 reset */
+        break;
+
+    case 1: /* Settle: wait 250ms, then write req=2 (pass B) */
+        if (now_ms() - g_ic_t >= 250) {
+            cw_write_req_pass_b(base);
+            phase = 2;
+            last_done = -1;  /* Force log on next done change */
+            lg("Radio cover: settle elapsed for folder %u, pass B (req=2) written", (unsigned)folder);
+        }
+        /* If worker already raced ahead to done=2/3 before settle elapsed, fall through to phase 2 logic */
+        if (done >= 2) {
+            phase = 2;
+        }
+        break;
+
+    case 2: /* Await pass B complete: done==2 (success) or done==3 (fail) */
+        if (done == 2 && img && tex) {
+            uint64_t g = ic_check_tex(img, tex);
+            if (g) {
+                if (folder < FIC_MAX) {
+                    g_fic_img[folder] = img;
+                    g_fic_tex[folder] = g;
+                    g_fic_ui[folder] = tex;
+                    lg("Radio cover: worker built img=%llx tex=%llx grc=%llx for folder %u (pass B done)",
+                       (unsigned long long)img, (unsigned long long)tex, (unsigned long long)g, (unsigned)folder);
+                }
+                /* Clear request for next folder */
+                uint8_t clear_req = 0;
+                phys_rw(base + CW_REQ_BASE, &clear_req, 1, 1);
+                phase = 0;
+                last_done = -1;
+            } else {
+                lg("Cover worker: texture validation failed for folder %u", (unsigned)folder);
+                uint8_t clear_req = 0;
+                phys_rw(base + CW_REQ_BASE, &clear_req, 1, 1);
+                phase = 0;
+                last_done = -1;
+            }
+        } else if (done == 3) {
+            lg("Cover worker: build failed for folder %u (pass B)", (unsigned)folder);
+            uint8_t clear_req = 0;
+            phys_rw(base + CW_REQ_BASE, &clear_req, 1, 1);
+            phase = 0;
+            last_done = -1;
+        }
+        /* done==0/1: wait (done==0 handled at top, done==1 means worker hasn't finished pass B yet) */
+        break;
+    }
+}
+
 static void game_loop(pid_t pid, uint64_t base) {
     g_pid = pid; g_base = base; g_game = 1; g_cave = 0; g_mem_t = g_mem_p = 0;
     g_rv_last = -1;   /* new game: the rows start empty, put the saved values back */
@@ -2109,8 +2338,6 @@ static void game_loop(pid_t pid, uint64_t base) {
         phys_rw(g_base + RI_VT, &orig, 8, 1);
         g_cave = 0;
     }
-    /* Restore original text-lookup site prologue (icon hook). */
-    if (g_ic >= 0) ic_site_back();
     g_game = g_cave = 0; g_mem_t = g_mem_p = 0; g_own = g_own_pending = 0;
     if (g_rc_play) { player_cmd("pause"); g_rc_play = 0; lg("Radio: game closed while Custom played: player pause"); }
     lg("GTA VI closed: waiting for the next launch");
@@ -2217,7 +2444,7 @@ int main(void) {
     mkdir(DIR_ "/sigs", 0777);   /* R0: optional live table override */
     g_log = fopen(LOGDIR_ "/radio.log", "w");
     blocklog_open();
-    lg("VI-Patch Payload v%s fw %08x", VERSION, kernel_get_fw_version());
+    lg("VI-Radio v%s (%s) fw %08x", VI_RADIO_VERSION, VI_RADIO_STEP, kernel_get_fw_version());
 
     int ng = sizeof GROUPS / sizeof GROUPS[0];
     load_config(ng);

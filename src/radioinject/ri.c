@@ -60,6 +60,31 @@ extern volatile struct RO RIOW __attribute__((visibility("hidden")));
 
 static inline float K(u32 bits) { float f; __asm__("movd %1, %0" : "=x"(f) : "r"(bits)); return f; }
 
+/* Cover worker control block (own block 0xE880010, written by payload via phys_rw) */
+#define CW_BASE 0xE880010u
+struct CW {
+    u8  spawned;        /* +0x00 */
+    u8  alive;          /* +0x01 */
+    u16 _pad;           /* +0x02 */
+    u32 heartbeat;      /* +0x04 */
+    u64 pthread_create; /* +0x08 */
+    u64 worker_entry;   /* +0x10 */
+};
+extern volatile struct CW CW __attribute__((visibility("hidden")));
+
+/* One-shot worker spawn stub: called from the inject cave on first hit.
+ * Reads pthread_create and worker_entry from CW, spawns the thread, sets spawned=1.
+ * Marked noinline to keep the cave under 1024 B (0xE882800..0xE882C00). */
+static void __attribute__((noinline)) cw_spawn_once(void) {
+    volatile struct CW *c = &CW;
+    if (c->spawned) return;
+    u64 pc = c->pthread_create;
+    if (!pc) return;
+    u64 entry = c->worker_entry;
+    if (!entry) return;
+    u64 tid; ((int (*)(u64*, void*, void*(*)(void*), void*))pc)(&tid, 0, (void*(*)(void*))entry, 0) || (c->spawned = 1);
+}
+
 u8 ri_gen(u8 *wp) {
     /* Guard against invalid wave player pointers during game shutdown/teardown.
        A valid wp is a heap address well above the NULL page. Check BEFORE calling GENF. */
@@ -67,6 +92,10 @@ u8 ri_gen(u8 *wp) {
     u8 r = GENF(wp);
     volatile struct RS *s = &RIST;
     if (s->ver != MAGIC) return r;
+
+    /* One-shot cover worker spawn (P3-B step 5.2a) */
+    cw_spawn_once();
+
     s->calls++;
     u8 *ring = (u8 *)s->ring;
     if (!ring) {                                            /* first call: the game's malloc gives us the ring, once */
@@ -121,10 +150,6 @@ u8 ri_gen(u8 *wp) {
             else { o->prev = o->key; o->pseen = o->seen; o->key = key; o->seen = clk; o->cand = 0; }
         }
     }
-    /* Belt-and-suspenders: re-check wp before dereferencing wp+0x78.
-       The initial guard should catch bogus wp, but during shutdown the game
-       might call us with a partially valid-looking pointer. */
-    if ((u64)wp < 0x10000) return r;
     u32 ch = *(const u16 *)(wp + 0x78);
     if (ch > 8) ch = 8;
     for (u32 i = 0; i < ch; i++) {

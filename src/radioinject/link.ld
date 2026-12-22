@@ -4,6 +4,7 @@ OUTG = 0xDD42B98;
 GENF = 0x6049F0;
 RIBM = 0xE882C00;
 RIOW = 0xE882C80;
+CW = 0xE880010;
 ENTRY(ri_gen)
 SECTIONS {
   /* the payload's own memory block (src/caves.map zone "own"); up to 1.9.1 at 0x8F6B9A0 in the eboot text cave */

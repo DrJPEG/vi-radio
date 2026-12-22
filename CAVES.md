@@ -8,7 +8,7 @@
 
 # Reserved byte ranges - coexistence reference
 
-`vi-radio.elf` reserves the eboot / own-block byte ranges below, for Miami Simulator 6 `PPSA38500` `01.002.001`
+`vi-radio-v<version>.elf` (e.g. `vi-radio-v0.4.0-dev.elf`) reserves the eboot / own-block byte ranges below, for Miami Simulator 6 `PPSA38500` `01.002.001`
 (the eboot's base VA is `0x400000`). This is the same map that `src/check_caves.py` enforces:
 **never write a range owned by another mod**, and reserve your own ranges before shipping.
 
