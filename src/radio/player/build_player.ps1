@@ -64,4 +64,4 @@ ld.lld.exe -m elf_x86_64_fbsd --sysroot="$env:PS5_PAYLOAD_SDK" `
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-file $out
+if (Get-Command file -ErrorAction SilentlyContinue) { file $out }
