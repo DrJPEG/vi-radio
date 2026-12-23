@@ -31,7 +31,7 @@ bss    | 0xE7C7D28 | 0xE7C7D2C   | Custom radio           |          | radio vol
 # freed by O6/NG: VI-Radio requests moved to the own block (0xE888600..)
 #
 # g_names group (Unlock hidden settings) dropped in M2.2: reservations 0xE884400..0xE888710 removed
-own    | 0xE880000 | 0xE880010   | Block mapper           |          | block base (vipatch.c OWN_RVA / block_mapper.h BM_BASE_0); 0xE880000..0xE882000 is free after the P2 strip
+own    | 0xE880000 | 0xE880010   | Block mapper           |          | block base (vipatch.c OWN_RVA / block_mapper.h BM_BASE_0); after the P2 strip 0xE880000..0xE882000 is free except this base row and the cover worker probe row at 0xE880010..0xE880210 (row above)
 own    | 0xE882170 | 0xE8821A0   | Custom radio           |          | song-line notrack cave 33 B (1.9.1: 0x8F6B570); the gate/quiet/randpick wheel-workaround caves (0xE882000..0xE882120) were removed in P3-A
 own    | 0xE882300 | 0xE8823C0   | Custom radio           |          | stale/retained reservation: one-shot name capture removed in M2.2; small space kept reserved for Custom radio; no code writes here (was CAP_CAVE 179 B, 1.9.1: 0x8F6B600)
 own    | 0xE882400 | 0xE882440   | Custom radio           |          | "no song line" cave RI_BLANK v2 37 B + hop station ptr RI_BLANK_HOP 0xE882438 (1.9.1: 0x8F6AFE0)

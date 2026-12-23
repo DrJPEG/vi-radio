@@ -16,8 +16,8 @@
  *   u8  pixels[65536]  +0x30  -- payload: 128x128 RGBA pixel data (512 bytes/row)
  *
  * Two-pass protocol (mirrors legacy sequencing with cache coherency fix):
- *   Pass A (req=1): Worker calls RawImage::Create, fills pixels, does ARM64 cache clean (dc cvac)
- *                   + full barrier (dsb ish), stores img, sets done=1. Does NOT call GetTexture.
+ *   Pass A (req=1): Worker calls RawImage::Create, fills pixels, does x86-64 cache flush (clflushopt)
+ *                   + full barrier (sfence), stores img, sets done=1. Does NOT call GetTexture.
  *   Payload waits one 250ms tick after seeing done=1, then writes req=2.
  *   Pass B (req=2): Worker calls GetTexture(img, tm), stores tex, sets done=2 (or 3 on failure).
  *
