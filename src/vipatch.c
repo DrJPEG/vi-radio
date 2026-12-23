@@ -586,6 +586,30 @@ static uint32_t g_sn_save_set = 0, g_sn_save_cyc = 0; static int64_t g_sn_next =
 
 static int64_t g_rows_t0; static uint32_t g_td0; static float g_wx0;
 
+/* P5: live covers. When the radio wheel is open on Custom, repaint the pixels of the
+   texture the game is currently displaying so the cover follows an L3 playlist switch
+   without closing the wheel. Guards: min 1000 ms between writes, at most 30 per wheel
+   open, pixel pointer re-read immediately before the write, two 16-byte span verification,
+   abort on any mismatch, page-clamped <=4 KB writes. A deferred restore puts the displayed
+   texture back to its own art after the wheel has faded, so the flip-back is never visible.
+   The M1/M2E probes and the single-instance owner guard are gone: not shipped. */
+static uint64_t g_m3_shown_grc = 0;        /* grcTexture of the shown picture at last successful repaint */
+static int64_t g_m3_last_t = 0;            /* timestamp of last repaint (ms) */
+static int g_m3_count = 0;                 /* repaint count this wheel open (cap 30) */
+static int g_m3_order = 0;                 /* 0 unknown, -1 RGBA, +1 BGRA */
+static int g_m3_aborted = 0;               /* abort this wheel open on verify failure */
+static uint8_t g_m3_buf[65536];            /* static 64 KB buffer for staged pixels */
+static int g_m3_restore_k = -1;            /* deferred restore: texture index to restore after the wheel fade (-1 = none) */
+static int64_t g_m3_restore_t = 0;         /* timestamp of the wheel-close edge that scheduled the deferred restore */
+
+/* Displayed-playlist mapping for the live repaint:
+ * g_show_k   = playlist index whose texture is currently DISPLAYED on the wheel (set on wheel open)
+ * g_show_art = playlist index whose pixels are currently IN g_fic_tex[g_show_k] (updated on each repaint/restore)
+ * g_pub_k    = folder index last published by ip_publish() (the texture the game builds and shows). */
+static int g_show_k = -1;
+static int g_show_art = -1;
+static int g_pub_k = -1;
+
 static int code_is(uint32_t rva, const char *hex) {       /* bytes at rva == hex ? */
     uint8_t want[16], cur[16]; int n = (int)strlen(hex) / 2;
     hexb(hex, want, sizeof want);
@@ -744,6 +768,7 @@ static int rc_wr(uint64_t a, const void *v, size_t n) {
 }
 static int g_rc_state, g_rc_stable, g_rc_play; static uint64_t g_rc_obj;
 static int ri_wanted(void); static void ri_unlock(uint64_t obj); static void fic_load(void);   /* folders in Custom, defined below */
+static int ip_npics(void); static const uint8_t *fic_pixels(int k); static int tex_dims_ok(uint64_t t, int want128);  /* P5 live covers: forward declarations for m3_repaint */
 static void rc_tick(void) {
     if (!radio_wanted()) return;
     if (g_own_pending) return;               /* its caves live in the own memory block: made first */
@@ -890,23 +915,296 @@ static int wheel_on_custom(void) {
     if (!g_rw_det) { g_rw_det = 1; lg("Radio: wheel on Custom detect: callback=%u slot=%d -> %d", g_rw_cb, g_rw_entry, r); }
     return r;
 }
+
+/* P5 live covers: folder globals needed by m3_repaint (moved up from line 1033/1128) */
+#define FIC_MAX 16
+static int g_fic_n, g_fic_songs[FIC_MAX], g_fic_cover[FIC_MAX], g_fold, g_fic_i;
+static uint64_t g_fic_img[FIC_MAX], g_fic_tex[FIC_MAX], g_fic_ui[FIC_MAX];
+static char g_fic_name[FIC_MAX][64];
+
+/* P5 live covers: guarded single-repaint implementation.
+ * Targets the texture currently displayed on the wheel (g_show_k).
+ * Verifies against the pixels we last wrote there (g_show_art).
+ * On success, updates g_show_art = new_k.
+ */
+static void m3_repaint(int new_k) {
+    if (g_m3_aborted) return;
+    if (g_m3_count >= 30) return;
+    if (g_show_k < 0) return;  /* no displayed texture mapped yet */
+
+    int64_t now = now_ms();
+    if (g_m3_last_t && now - g_m3_last_t < 1000) {
+        lg("P5M3 skip: spacing %lld ms", (long long)(now - g_m3_last_t));
+        return;
+    }
+
+    int npics = ip_npics();
+    if (new_k < 0 || new_k >= npics) return;
+    if (g_show_k >= npics) return;
+    uint64_t g_shown = g_fic_tex[g_show_k];
+    uint64_t g_new = g_fic_tex[new_k];
+    if (!g_shown || !g_new) return;
+    if (!tex_dims_ok(g_shown, 1)) return;
+
+    /* Re-read pixel pointer NOW (never cache) */
+    uint64_t pix = 0;
+    if (phys_rw(g_shown + 0x18, &pix, 8, 0) || !pix || (pix & 3)) {
+        lg("P5M3 abort: pixel pointer invalid (grc=%llx pix=%llx)", (unsigned long long)g_shown, (unsigned long long)pix);
+        g_m3_aborted = 1;
+        return;
+    }
+
+    /* Two-span verification: head (16B) and tail (16B at +65520)
+     * Verify against what we LAST WROTE (g_show_art), NOT the original art. */
+    uint8_t head_got[16], tail_got[16];
+    const uint8_t *px_shown = fic_pixels(g_show_art >= 0 ? g_show_art : g_show_k);
+    if (phys_rw(pix, head_got, 16, 0) || phys_rw(pix + 65520, tail_got, 16, 0)) {
+        lg("P5M3 abort: verify read failed (grc=%llx pix=%llx)", (unsigned long long)g_shown, (unsigned long long)pix);
+        g_m3_aborted = 1;
+        return;
+    }
+
+    /* Compare against RGBA expectation (fic_pixels returns RGBA) */
+    int match_rgba = (!memcmp(head_got, px_shown, 16) && !memcmp(tail_got, px_shown + 65520, 16));
+    uint8_t head_bgra[16], tail_bgra[16];
+    memcpy(head_bgra, px_shown, 16);
+    memcpy(tail_bgra, px_shown + 65520, 16);
+    for (int i = 0; i < 16; i += 4) {
+        uint8_t t = head_bgra[i]; head_bgra[i] = head_bgra[i + 2]; head_bgra[i + 2] = t;
+        t = tail_bgra[i]; tail_bgra[i] = tail_bgra[i + 2]; tail_bgra[i + 2] = t;
+    }
+    int match_bgra = (!memcmp(head_got, head_bgra, 16) && !memcmp(tail_got, tail_bgra, 16));
+
+    if (!match_rgba && !match_bgra) {
+        lg("P5M3 abort: verify failed (no write) tex=%d art=%d", g_show_k, g_show_art);
+        g_m3_aborted = 1;
+        return;
+    }
+
+    int this_order = match_bgra ? 1 : -1;
+    if (g_m3_order == 0) {
+        g_m3_order = this_order;
+    } else if (g_m3_order != this_order) {
+        lg("P5M3 abort: order mismatch (was %s, now %s)", g_m3_order > 0 ? "bgra" : "rgba", this_order > 0 ? "bgra" : "rgba");
+        g_m3_aborted = 1;
+        return;
+    }
+
+    /* No-op check: target already equals new_k pixels in established order */
+    const uint8_t *px_new = fic_pixels(new_k);
+    uint8_t head_new[16], tail_new[16];
+    if (g_m3_order > 0) {
+        memcpy(head_new, px_new, 16);
+        memcpy(tail_new, px_new + 65520, 16);
+        for (int i = 0; i < 16; i += 4) {
+            uint8_t t = head_new[i]; head_new[i] = head_new[i + 2]; head_new[i + 2] = t;
+            t = tail_new[i]; tail_new[i] = tail_new[i + 2]; tail_new[i + 2] = t;
+        }
+    } else {
+        memcpy(head_new, px_new, 16);
+        memcpy(tail_new, px_new + 65520, 16);
+    }
+    uint8_t head_cur[16], tail_cur[16];
+    if (!phys_rw(pix, head_cur, 16, 0) && !phys_rw(pix + 65520, tail_cur, 16, 0)) {
+        if (!memcmp(head_cur, head_new, 16) && !memcmp(tail_cur, tail_new, 16)) {
+            lg("P5M3 skip: already painted tex=%d art=%d new=%d", g_show_k, g_show_art, new_k);
+            return;
+        }
+    }
+
+    /* Stage then page-clamped write (<=4 KB per 4 KB page) */
+    memcpy(g_m3_buf, px_new, 65536);
+    if (g_m3_order > 0) {
+        for (size_t i = 0; i < 65536; i += 4) {
+            uint8_t t = g_m3_buf[i]; g_m3_buf[i] = g_m3_buf[i + 2]; g_m3_buf[i + 2] = t;
+        }
+    }
+    
+    /* Re-read and re-validate pixel pointer immediately before the write */
+    uint64_t pix2 = 0;
+    if (phys_rw(g_shown + 0x18, &pix2, 8, 0) || !pix2 || (pix2 & 3) || pix2 != pix) {
+        lg("P5M3 abort: pixel pointer moved/invalid before write (was %llx now %llx)", (unsigned long long)pix, (unsigned long long)pix2);
+        g_m3_aborted = 1;
+        return;
+    }
+    
+    int rc = 0;
+    for (uint64_t o = 0; o < 65536; ) {
+        uint64_t pa = (pix2 + o) & 0xFFFULL;   /* offset within the destination page */
+        uint64_t n = 0x1000 - pa;             /* bytes left in this 4 KB page */
+        if (n > 65536 - o) n = 65536 - o;
+        rc |= kernel_proc_copyin(g_pid, g_m3_buf + o, (intptr_t)(pix2 + o), (int)n);
+        o += n;
+    }
+    if (rc) { lg("P5M3 abort: copyin failed rc=%d", rc); g_m3_aborted = 1; return; }
+    g_m3_shown_grc = g_shown;
+    g_m3_last_t = now;
+    g_m3_count++;
+    g_show_art = new_k;  /* the displayed texture now holds new_k's pixels */
+    lg("P5M3 repaint tex=%d art=%d -> new=%d grc=%llx pix=%llx order=%s rc=%d",
+       g_show_k, g_show_art, new_k, (unsigned long long)g_shown, (unsigned long long)pix2,
+       g_m3_order > 0 ? "bgra" : "rgba", rc);
+}
+
+/* P5 live covers: guarded restore of a displayed texture back to its OWN art.
+ * Writes fic_pixels(k) into g_fic_tex[k]; verifies against what is currently in the
+ * texture (g_show_art). On success sets g_show_art = k. Same guards as the repaint
+ * path: abort flag, existence, dims, re-read + re-validate the pixel
+ * pointer, two 16-byte span verify, order check, no-op skip, page-clamped <=4 KB write,
+ * and abort on any failure. Called only after the wheel has faded (or to flush before a
+ * fast reopen), so the flip-back is never visible. */
+static void m3_restore(const int k) {
+    if (g_m3_aborted) return;
+
+    int npics = ip_npics();
+    if (k < 0 || k >= npics || !g_fic_tex[k]) return;
+    uint64_t g_shown = g_fic_tex[k];
+    if (!tex_dims_ok(g_shown, 1)) return;
+
+    /* Re-read pixel pointer NOW (never cache) */
+    uint64_t pix = 0;
+    if (phys_rw(g_shown + 0x18, &pix, 8, 0) || !pix || (pix & 3)) {
+        lg("P5M3 abort: restore pixel pointer invalid");
+        g_m3_aborted = 1;
+        return;
+    }
+
+    /* Two-span verification against what is currently in the texture (g_show_art) */
+    uint8_t head_got[16], tail_got[16];
+    const uint8_t *px_shown = fic_pixels(g_show_art);
+    if (phys_rw(pix, head_got, 16, 0) || phys_rw(pix + 65520, tail_got, 16, 0)) {
+        lg("P5M3 abort: restore verify read failed");
+        g_m3_aborted = 1;
+        return;
+    }
+    int match_rgba = (!memcmp(head_got, px_shown, 16) && !memcmp(tail_got, px_shown + 65520, 16));
+    uint8_t head_bgra[16], tail_bgra[16];
+    memcpy(head_bgra, px_shown, 16);
+    memcpy(tail_bgra, px_shown + 65520, 16);
+    for (int i = 0; i < 16; i += 4) {
+        uint8_t t = head_bgra[i]; head_bgra[i] = head_bgra[i + 2]; head_bgra[i + 2] = t;
+        t = tail_bgra[i]; tail_bgra[i] = tail_bgra[i + 2]; tail_bgra[i + 2] = t;
+    }
+    int match_bgra = (!memcmp(head_got, head_bgra, 16) && !memcmp(tail_got, tail_bgra, 16));
+    if (!match_rgba && !match_bgra) {
+        lg("P5M3 abort: restore verify failed tex=%d art=%d", k, g_show_art);
+        g_m3_aborted = 1;
+        return;
+    }
+
+    int this_order = match_bgra ? 1 : -1;
+    if (g_m3_order != 0 && g_m3_order != this_order) {
+        lg("P5M3 abort: restore order mismatch");
+        g_m3_aborted = 1;
+        return;
+    }
+
+    /* No-op check: target already equals k's own pixels in established order */
+    const uint8_t *px_new = fic_pixels(k);
+    uint8_t head_new[16], tail_new[16];
+    if (this_order > 0) {
+        memcpy(head_new, px_new, 16);
+        memcpy(tail_new, px_new + 65520, 16);
+        for (int i = 0; i < 16; i += 4) {
+            uint8_t t = head_new[i]; head_new[i] = head_new[i + 2]; head_new[i + 2] = t;
+            t = tail_new[i]; tail_new[i] = tail_new[i + 2]; tail_new[i + 2] = t;
+        }
+    } else {
+        memcpy(head_new, px_new, 16);
+        memcpy(tail_new, px_new + 65520, 16);
+    }
+    uint8_t head_cur[16], tail_cur[16];
+    if (!phys_rw(pix, head_cur, 16, 0) && !phys_rw(pix + 65520, tail_cur, 16, 0)) {
+        if (!memcmp(head_cur, head_new, 16) && !memcmp(tail_cur, tail_new, 16)) {
+            lg("P5M3 skip: restore already painted tex=%d", k);
+            return;
+        }
+    }
+
+    /* Stage then page-clamped write (<=4 KB per 4 KB page) */
+    memcpy(g_m3_buf, px_new, 65536);
+    if (this_order > 0) {
+        for (size_t i = 0; i < 65536; i += 4) {
+            uint8_t t = g_m3_buf[i]; g_m3_buf[i] = g_m3_buf[i + 2]; g_m3_buf[i + 2] = t;
+        }
+    }
+
+    /* Re-read and re-validate pixel pointer immediately before the write */
+    uint64_t pix2 = 0;
+    if (phys_rw(g_shown + 0x18, &pix2, 8, 0) || !pix2 || (pix2 & 3) || pix2 != pix) {
+        lg("P5M3 abort: restore pixel pointer moved/invalid");
+        g_m3_aborted = 1;
+        return;
+    }
+
+    int rc = 0;
+    for (uint64_t o = 0; o < 65536; ) {
+        uint64_t pa = (pix2 + o) & 0xFFFULL;   /* offset within the destination page */
+        uint64_t n = 0x1000 - pa;              /* bytes left in this 4 KB page */
+        if (n > 65536 - o) n = 65536 - o;
+        rc |= kernel_proc_copyin(g_pid, g_m3_buf + o, (intptr_t)(pix2 + o), (int)n);
+        o += n;
+    }
+    if (rc) { lg("P5M3 abort: restore copyin failed rc=%d", rc); g_m3_aborted = 1; return; }
+    g_m3_shown_grc = g_shown;
+    g_m3_last_t = now_ms();
+    g_m3_count++;
+    g_show_art = k;
+    lg("P5M3 restore tex=%d art=%d rc=0", k, g_show_art);
+}
+
 /* folders in Custom (issues #131 / #149): rc_pad switches folders with L3; FIC_MAX, the state rc_pad uses and the
    fic_save declaration come first here, the definitions sit with the radio-inject state below */
-#define FIC_MAX 16
-static int g_fic_n, g_fic_songs[FIC_MAX], g_fold;
-static char g_fic_name[FIC_MAX][64];
+/* FIC_MAX and folder globals moved up before m3_repaint (P5 live covers) */
 static void fic_save(void);
 __attribute__((unused)) static void ip_folder_changed(void);
 static void ip_publish(void);          /* iconpick v3: publish the playlist's entry (defined with the icon block) */
+static void m3_repaint(int new_k);  /* P5 live covers: guarded single repaint (targets g_show_k, verifies against g_show_art) */
 static void rc_pad(void) {
     if (!g_game || g_rc_state != 2 || !g_rc_play) { g_pad_last = 0; return; }
     uint32_t h = 0;
     if (rc_rd(g_base + PAD0_HELD, &h, 4)) return;
     static int64_t wheel_seen;
+    static int wheel_was_open = 0;   /* track previous wheel state for edge detection */
     int64_t now = now_ms();
     int open = wheel_on_custom();             /* the radio wheel itself, not the weapon wheel (#174) */
     if (open) wheel_seen = now;
     int in_wheel = wheel_seen && now - wheel_seen <= 300;
+
+    /* Wheel OPEN rising edge: the game builds and shows the texture for g_pub_k */
+    if (open && !wheel_was_open) {
+        if (g_m3_restore_k >= 0) {   /* flush a pending deferred restore before the new session */
+            m3_restore(g_m3_restore_k);
+            g_m3_restore_k = -1;
+        }
+        g_show_k = g_pub_k;
+        g_show_art = g_show_k;
+        g_m3_count = 0;      /* per-wheel-open budget */
+        g_m3_aborted = 0;    /* a one-off mismatch must not kill the whole session */
+        lg("P5M3 wheel open: show_k=%d show_art=%d", g_show_k, g_show_art);
+    }
+    /* Wheel CLOSE falling edge: defer restoring the displayed texture to its own art until
+       the wheel has fully faded (~700 ms), so the flip-back is never visible. */
+    if (!open && wheel_was_open) {
+        if (g_show_k >= 0 && g_show_art >= 0 && g_show_art != g_show_k) {
+            g_m3_restore_k = g_show_k;
+            g_m3_restore_t = now;
+        }
+        g_show_k = -1;
+        lg("P5M3 wheel close: show_k=-1");
+    }
+    wheel_was_open = open;
+
+    /* Deferred restore: once the wheel has fully faded, put the texture back to its own art */
+    if (!open && g_m3_restore_k >= 0 && now - g_m3_restore_t > 700) {
+        m3_restore(g_m3_restore_k);
+        g_m3_restore_k = -1;
+    }
+
+    if (open && !g_m3_aborted && g_show_k >= 0 && g_show_art != g_fold) {
+        m3_repaint(g_fold);   /* cover is behind the current playlist: catch up (spacing/cap still apply) */
+    }
+
     if (in_wheel) {
         /* L3 with the wheel open on Custom = next folder, wrapping round over the folders with songs (folders in
            Custom, issues #131 / #149). User 2026-12-04: the wheel is held open with D-pad Left, so R3 there = R3 +
@@ -919,6 +1217,8 @@ static void rc_pad(void) {
                 char c[24]; int was = g_fold;
                 snprintf(c, sizeof c, "folder %d", k);
                 player_cmd(c); g_fold = k; ip_publish();
+                /* P5 live covers: guarded single repaint of the DISPLAYED texture (g_show_k) with new folder's pixels */
+                if (g_show_k >= 0) { m3_repaint(g_fold); }
                 fic_save();
                 lg("Radio folders: switch to folder %d: entry published", k);
                 lg("Radio: wheel open on Custom: L3: folder %d -> %d (%s)", was, k, g_fic_name[k]);
@@ -981,7 +1281,7 @@ static int inject_active(void) { return g_hit_t && now_ms() - g_hit_t < 1000; }
 #define RI_ICON_DONOR 0x914C61B6u                 /* hidden station whose wheel icon Custom borrows (lowbit's choice) */
 #define RI_FX_REF 0x0020283Cu                     /* the hidden station's effect reference (asset +0x2C), 01.002.001 */
 /* folders in Custom (issues #131 / #149): shared by rc_pad (L3 switches) and the folder code below */
-static int g_fic_n = 1, g_fic_i, g_fic_songs[FIC_MAX], g_fic_cover[FIC_MAX], g_fold, g_ip_pinned, g_ip_px;  /* g_ip_px: folder whose pixels the picture holds */
+static int g_fic_n = 1, g_fic_i, g_fic_songs[FIC_MAX], g_fic_cover[FIC_MAX], g_fold, g_ip_pinned;  /* g_show_art is declared earlier with g_show_k */
 static uint64_t g_fic_img[FIC_MAX], g_fic_tex[FIC_MAX], g_fic_ui[FIC_MAX];   /* image, grcTexture, UI texture per folder */
 static char g_fic_name[FIC_MAX][64];       /* folder names from folders.txt (for last-folder.txt) */
 
@@ -1841,6 +2141,7 @@ static void ip_publish(void) {              /* ONE 8-byte store: the cave sees t
     }
     uint64_t e = g_base + IP_ENT(k);
     phys_rw(g_base + IP_CUR, &e, 8, 1);
+    g_pub_k = k;
     {   static uint64_t de; static int dg = -1;            /* DIAG (temporary): once per (folder, entry) */
         if (e != de || g_fold != dg) { de = e; dg = g_fold;
             lg("Radio icon: publish k=%d cur=%llx entry=%llx", g_fold, (unsigned long long)e, (unsigned long long)g_fic_tex[k]); }
@@ -1854,18 +2155,18 @@ __attribute__((unused)) static void ip_folder_changed(void) {
     if (g_ip != 2 || !g_fic_tex[0] || !ip_alive_k(0)) return;
     uint64_t g = g_fic_tex[0], mem = 0;
     /* console 2026-12-04: the pixel memory is not always 4 KB aligned (1061e2ac00), so instead of guessing from the
-       address, check its CONTENT: first and last row must be exactly the pixels we put in (folder g_ip_px) */
+       address, check its CONTENT: first and last row must be exactly the pixels we put in (folder g_show_art) */
     if (!tex_dims_ok(g, 1) || rc_rd(g + 0x18, &mem, 8) || mem < 0x100000000ull || (mem & 0xFF)) {
         lg("Radio folders: picture memory not found (%llx): icon stays", (unsigned long long)mem); return;
     }
     int bgra = !access(RADIO_DIR "/icon-bgra.txt", F_OK);
     static uint8_t buf[128 * 512], want[512], got[512];
-    /* g_ip_px first; then every other folder (console 2026-12-04: after a payload swap mid-game the shown picture still
+    /* g_show_art first; then every other folder (console 2026-12-04: after a payload swap mid-game the shown picture still
        holds the folder the EARLIER payload wrote, while this one starts at folder 0) */
     int hit = -1;
     for (int i = -1; i < g_fic_n && hit < 0; i++) {
-        int k = i < 0 ? g_ip_px : i;
-        if (i >= 0 && k == g_ip_px) continue;
+        int k = i < 0 ? g_show_art : i;
+        if (i >= 0 && k == g_show_art) continue;
         const uint8_t *old = fic_pixels(k); int ok = 1;
         for (int rr = 0; rr < 128 && ok; rr += 127) {
             memcpy(want, old + rr * 512, 512);
@@ -1875,12 +2176,12 @@ __attribute__((unused)) static void ip_folder_changed(void) {
         if (ok) hit = k;
     }
     if (hit < 0) { lg("Radio folders: memory %llx is not one of our pictures: icon stays", (unsigned long long)mem); return; }
-    if (hit != g_ip_px) { lg("Radio folders: shown picture is folder %d (an earlier payload's), not %d", hit, g_ip_px); g_ip_px = hit; }
+    if (hit != g_show_art) { lg("Radio folders: shown picture is folder %d (an earlier payload's), not %d", hit, g_show_art); g_show_art = hit; }
     const uint8_t *px = fic_pixels(g_fold);
     memcpy(buf, px, sizeof buf);
     if (bgra) for (size_t i = 0; i < sizeof buf; i += 4) { uint8_t t = buf[i]; buf[i] = buf[i + 2]; buf[i + 2] = t; }
     int r = kernel_proc_copyin(g_pid, buf, (intptr_t)mem, sizeof buf);
-    if (!r) g_ip_px = g_fold;
+    if (!r) g_show_art = g_fold;
     lg("Radio folders: folder %d picture written into the shown icon (%llx) rc %d", g_fold, (unsigned long long)mem, r);
 }
 
@@ -2312,6 +2613,8 @@ static void game_loop(pid_t pid, uint64_t base) {
     g_pid = pid; g_base = base; g_game = 1; g_cave = 0; g_mem_t = g_mem_p = 0;
     g_rv_last = -1;   /* new game: the rows start empty, put the saved values back */
     g_rc_state = 0; g_rc_stable = 0; g_rc_obj = 0; g_rc_play = 0; g_ri = 0; g_ri_target = 0xFFFF; g_ri_st = 0; g_ri_blank = 0; g_ri_stay = 0; g_hit_t = 0; g_hit_last = 0; g_kp_logged = 0; g_kp_repairs = 0; g_rw_cb = 0; g_rw_entry = -1; g_rw_det = 0; g_lbl_obj = 0; g_lbl_orig = 0; g_lbl_last[0] = 0; g_lbl_on = 0; g_ic = 0; g_ic_tex = 0; g_ic_orig = 0; g_ic_slot = 0; g_ic_img = 0; g_ri_iconkey = 0; g_ip = 0; g_ip_warned = 0; g_fic_i = 0; g_ip_pinned = 0; memset(g_fic_tex, 0, sizeof g_fic_tex); memset(g_fic_img, 0, sizeof g_fic_img); memset(g_fic_ui, 0, sizeof g_fic_ui); g_lbl_good = 0; g_lbl_lost = 0; g_lbl_rearms = 0; g_lbl_bad = 0; g_lbl_blips = 0; g_lbl_calls = 0; g_lbl_rearm_t = 0; g_lbl_live_t = 0; g_lbl_ran_t = 0; g_lbl_seen_t = 0;
+    g_m3_shown_grc = 0; g_m3_last_t = 0; g_m3_count = 0; g_m3_order = 0; g_m3_aborted = 0; g_m3_restore_k = -1; g_m3_restore_t = 0;
+    g_show_k = -1; g_show_art = -1; g_pub_k = -1;
     lv_reset(); memset(g_rbm, 0, sizeof g_rbm); g_rbm_dirty = 1; g_lv_mute = 0xFFFF; g_lv_blankhop = 0;
     for (;;) {
         int64_t t0 = now_ms();
