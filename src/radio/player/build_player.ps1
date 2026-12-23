@@ -1,7 +1,7 @@
 $env:PS5_PAYLOAD_SDK = 'D:/OpenCode/cache/opencode/ps5-payload-sdk'
 $env:PATH = 'C:/Users/Carson/.local/share/retcomm/toolchains/cmake-clang-v1/latest/bin;C:/Program Files/LLVM/bin;' + $env:PATH
 
-$root = 'D:/OpenCode/_Projects/GTA Radio/_Work/vi-radio'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path   # repo root; works from any checkout/worktree
 $src = Join-Path $root 'src'
 $player = Join-Path $src 'radio/player'
 $svc = Join-Path $src 'radio/svc'

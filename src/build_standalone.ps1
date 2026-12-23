@@ -1,7 +1,7 @@
 $env:PS5_PAYLOAD_SDK = 'D:\OpenCode\cache\opencode\ps5-payload-sdk'
 $env:PATH = 'C:\Users\Carson\.local\share\retcomm\toolchains\cmake-clang-v1\latest\bin;C:\Program Files\LLVM\bin;' + $env:PATH
 
-$rootDir = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio'
+$rootDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path   # repo root; works from any checkout/worktree
 $src = Join-Path $rootDir 'src\vipatch.c'
 $obj = Join-Path $rootDir 'vi-radio.o'
 
@@ -21,15 +21,15 @@ $srcDir = Join-Path $rootDir 'src'
 # Ensure we run from the project root so relative paths like 'src/patches.h' work
 Set-Location $rootDir
 $src2 = Join-Path $srcDir 'sig_values.c'
-$obj2 = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\vi-radio-sigvalues.o'
+$obj2 = Join-Path $rootDir 'vi-radio-sigvalues.o'
 $src3 = Join-Path $srcDir 'text_store.c'
-$obj3 = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\vi-radio-textstore.o'
+$obj3 = Join-Path $rootDir 'vi-radio-textstore.o'
 $src4 = Join-Path $srcDir 'block_mapper.c'
-$obj4 = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\vi-radio-blockmapper.o'
+$obj4 = Join-Path $rootDir 'vi-radio-blockmapper.o'
 $src5 = Join-Path $srcDir 'common.c'
-$obj5 = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\vi-radio-common.o'
+$obj5 = Join-Path $rootDir 'vi-radio-common.o'
 $src6 = Join-Path $srcDir 'own_bootstrap.c'
-$obj6 = 'D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\vi-radio-bootstrap.o'
+$obj6 = Join-Path $rootDir 'vi-radio-bootstrap.o'
 
 $py = 'C:\Python312\python.exe'
 if (-not (Test-Path $py)) { $py = 'python' }
