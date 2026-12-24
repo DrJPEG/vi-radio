@@ -2927,12 +2927,22 @@ static void m3_repaint(int new_k) {
         return;
     }
     
+    /* Defensive guard: pixel pointer must be 4-byte aligned and the 64 KiB
+     * write range must not overflow the address space (cheap overflow/alignment
+     * guard; no full page alignment required). Catches GPU-held texture faults
+     * that used to trip copyin's "nonsleeping lock" panic. */
+    if ((pix2 & 3) || (pix2 + 65536 < pix2)) {
+        lg("P5M3 abort: pixel pointer not page-safe pix2=%llx", (unsigned long long)pix2);
+        g_m3_aborted = 1;
+        return;
+    }
+
     int rc = 0;
     for (uint64_t o = 0; o < 65536; ) {
         uint64_t pa = (pix2 + o) & 0xFFFULL;   /* offset within the destination page */
         uint64_t n = 0x1000 - pa;             /* bytes left in this 4 KB page */
         if (n > 65536 - o) n = 65536 - o;
-        rc |= kernel_proc_copyin(g_pid, g_m3_buf + o, (intptr_t)(pix2 + o), (int)n);
+        rc |= phys_rw(pix2 + o, g_m3_buf + o, (size_t)n, 1);
         o += n;
     }
     if (rc) { lg("P5M3 abort: copyin failed rc=%d", rc); g_m3_aborted = 1; return; }
@@ -2940,9 +2950,10 @@ static void m3_repaint(int new_k) {
     g_m3_last_t = now;
     g_m3_count++;
     g_show_art = new_k;  /* the displayed texture now holds new_k's pixels */
-    lg("P5M3 repaint tex=%d art=%d -> new=%d grc=%llx pix=%llx order=%s rc=%d",
+    lg("P5M3 repaint tex=%d art=%d -> new=%d grc=%llx pix=%llx order=%s rc=%d range=%llx..%llx",
        g_show_k, g_show_art, new_k, (unsigned long long)g_shown, (unsigned long long)pix2,
-       g_m3_order > 0 ? "bgra" : "rgba", rc);
+       g_m3_order > 0 ? "bgra" : "rgba", rc,
+       (unsigned long long)pix2, (unsigned long long)(pix2 + 65536));
 }
 
 /* P5 live covers: guarded restore of a displayed texture back to its OWN art.
@@ -3035,13 +3046,23 @@ static void m3_restore(const int k) {
         g_m3_aborted = 1;
         return;
     }
+    
+    /* Defensive guard: pixel pointer must be 4-byte aligned and the 64 KiB
+     * write range must not overflow the address space (cheap overflow/alignment
+     * guard; no full page alignment required). Catches GPU-held texture faults
+     * that used to trip copyin's "nonsleeping lock" panic. */
+    if ((pix2 & 3) || (pix2 + 65536 < pix2)) {
+        lg("P5M3 abort: pixel pointer not page-safe pix2=%llx", (unsigned long long)pix2);
+        g_m3_aborted = 1;
+        return;
+    }
 
     int rc = 0;
     for (uint64_t o = 0; o < 65536; ) {
         uint64_t pa = (pix2 + o) & 0xFFFULL;   /* offset within the destination page */
         uint64_t n = 0x1000 - pa;              /* bytes left in this 4 KB page */
         if (n > 65536 - o) n = 65536 - o;
-        rc |= kernel_proc_copyin(g_pid, g_m3_buf + o, (intptr_t)(pix2 + o), (int)n);
+        rc |= phys_rw(pix2 + o, g_m3_buf + o, (size_t)n, 1);
         o += n;
     }
     if (rc) { lg("P5M3 abort: restore copyin failed rc=%d", rc); g_m3_aborted = 1; return; }
@@ -3049,7 +3070,8 @@ static void m3_restore(const int k) {
     g_m3_last_t = now_ms();
     g_m3_count++;
     g_show_art = k;
-    lg("P5M3 restore tex=%d art=%d rc=0", k, g_show_art);
+    lg("P5M3 restore tex=%d art=%d rc=0 range=%llx..%llx", k, g_show_art,
+       (unsigned long long)pix2, (unsigned long long)(pix2 + 65536));
 }
 
 /* folders in Custom (issues #131 / #149): rc_pad switches folders with L3; FIC_MAX, the state rc_pad uses and the
