@@ -104,12 +104,29 @@ payload and XML authors can coexist.
 
 ## Credits
 
-- **VI-Patch** (ZiZc3) - the radio / patch infrastructure this derives from (GPLv3).
-- **ps5-mvfg** (Swordpdf) - the coexistence target; its launch-time cave layout is why this payload
-  places its eboot caves adaptively.
-- **lowbit's viradio** - the wheel-only skip, live broadcast and loudness ideas.
-- **ps5-payload-sdk** (ps5-payload-dev) - the toolchain.
+VI-Radio stands on other people's work. With thanks:
+
+- **[VI-Patch](https://github.com/ZiZc3/VI-Patch)** (ZiZc3) - the radio and patch infrastructure this derives from.
+- **[lowbit](https://github.com/lowbit)** - contributions to VI-Patch that VI-Radio adapts (wheel-only skip, live label/broadcast, BS.1770 loudness, Kaiser resampler, station-stay, one-player inject), and **[Leonida Enhanced Edition](https://github.com/lowbit/leonida-enhanced-edition)** - plumbing fixes adapted.
+- **[dilalej](https://github.com/dilalej)** - VI-Patch PRs integrated.
+- **[radio305-ps5](https://github.com/ZackBeal/radio305-ps5)** (ZackBeal) - the no-ptrace block-mapper mechanism (re-implemented).
+- **[OnionHEN](https://github.com/aydencharles/onionhen)** (aydencharles) - process / speaker-service shims.
+- **[ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)** (ps5-payload-dev) - the toolchain.
+- **[dr_libs](https://github.com/mackron/dr_libs)** (mackron) - MP3 / FLAC / WAV decoding.
+- **[stb](https://github.com/nothings/stb)** (nothings) - OGG decoding + cover images.
+- **[minimp3](https://github.com/lieff/minimp3)** (lieff) - MP3 core (via dr_mp3).
+
+**Coexistence / compatibility** (tested against, or referenced; no code reused): [ps5-fg-ng](https://github.com/Swordpdf/ps5-fgng) & [ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg) (Swordpdf); [hadobedo](https://github.com/hadobedo) (ps5-mvfg tests, FruityMusic, FruitBasket); [ViceTuner](https://github.com/HSgod/ViceTuner) (HSgod); [ps5-vicefx](https://github.com/windystrife/ps5-vicefx) (windystrife); [LPZ-Framegen](https://github.com/Lilpez/LPZ-Framegen) (Lilpez); [miami-ytradio](https://github.com/tepaseointenso/miami-ytradio); [PS5-Free-Radio-FM](https://github.com/corgan2222/PS5-Free-Radio-FM); [GTA6-Spotify-Radio](https://github.com/NEKOSAIKO/GTA6-Spotify-Radio); [vice-suite](https://github.com/voidgrain/vice-suite); [ps-patch-system](https://github.com/illusionyy/ps-patch-system). Other payloads that share game-code ranges with VI-Radio are tracked in the project's coexistence notes; they are not sources.
 
 - **Payload:** `vi-radio-v<version>.elf` (e.g. `vi-radio-v0.4.0-dev.elf`) - a standalone ELF, loaded through the PS5 payload loader. The version comes from `src/version.h` (`VI_RADIO_VERSION`).
 - **Config / data:** `/data/vi-radio/`.
-- **Licence:** GNU GPL v3 (see `LICENSE`).
+- **Licence:** GNU GPL v3 (see [`LICENSE`](LICENSE)).
+
+## Fellow Custom Radio Mods
+
+VI-Radio isn't the only Custom Radio for GTA VI on PS5. Other active projects worth a look:
+
+- **[FruityMusic](https://github.com/hadobedo/FruityMusic)** (hadobedo) - real-station factory.
+- **[radio305-ps5](https://github.com/ZackBeal/radio305-ps5)** (ZackBeal) - the original no-ptrace inject approach.
+- **[Leonida Enhanced Edition](https://github.com/lowbit/leonida-enhanced-edition)** (lowbit) - the VI-Patch continuation with an integrated Custom Radio.
+- **[GTA6-FM](https://github.com/mastersword64/GTA6-FM)** (mastersword64).
