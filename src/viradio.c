@@ -1636,9 +1636,9 @@ static void ri_label(void) {
            / RT (Leonida EE precedent, 2026-12-24). */
         char hint[128];
         if (g_fic_n > 1)
-            snprintf(hint, sizeof hint, "~n~~n~~INPUT_SCRIPT_LT~ ~INPUT_SCRIPT_RT~ Skip song   ~INPUT_SCRIPT_LS~ ~INPUT_SCRIPT_RS~ Playlist");
+            snprintf(hint, sizeof hint, "~n~~n~~INPUT_SCRIPT_LT~ / ~INPUT_SCRIPT_RT~ Skip Song | ~INPUT_SCRIPT_LS~ / ~INPUT_SCRIPT_RS~ Prev / Next Playlist");
         else
-            snprintf(hint, sizeof hint, "~n~~n~~INPUT_SCRIPT_LT~ ~INPUT_SCRIPT_RT~ Skip song");
+            snprintf(hint, sizeof hint, "~n~~n~~INPUT_SCRIPT_LT~ / ~INPUT_SCRIPT_RT~ Skip Song");
         /* the player writes the lines itself (<= 80 bytes): station or folder ~n~ title [~n~ artist]; an older player
            wrote one line "Artist - Title" without a ~n~, then "Custom" goes on top as before */
         int lines = strstr(song, "~n~") != NULL;
