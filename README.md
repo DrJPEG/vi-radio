@@ -7,32 +7,29 @@
 </p>
 
 <p align="center">
-  <code>PPSA38500</code> &nbsp;&middot;&nbsp; game <code>01.002.001</code>
+  <code>PPSA38500</code> &nbsp;&middot;&nbsp; <code>01.002.001</code>
 </p>
 
 ---
 
-VI-Radio is a standalone payload **optimized to be as lean as possible** - a minimal payload that
-does only the radio path - and **built specifically to coexist with other mods**. It prioritizes the
+VI-Radio is a standalone Custom Radio mod **optimized to be as lean as possible** and **built specifically to coexist with other popular mods**. It prioritizes the
 game's **own (diegetic, in-game) radio** above everything else: you add a **Custom** station to the
 radio wheel and **your own music** plays *through the game's own wave player*, not overlaid on top.
-It is derived from [VI-Patch](https://github.com/ZiZc3/VI-Patch)'s radio implementation and runs on
-its own (the stock VI-Patch is **not** needed).
+It is derived & optimized from [VI-Patch](https://github.com/ZiZc3/VI-Patch)'s radio implementation and runs on
+its own.
 
 ---
 
 ## Custom Radio
 
 In a car, open the radio wheel and pick **Custom** - a new station that plays **your own music**
-through the game's own radio. Drop your **MP3, FLAC, OGG or WAV** files into `/data/vi-radio/music/`
-and each folder becomes a playlist: **the folder is the playlist**, and the wheel shows its name and
-picture as you scroll. Nothing hidden is needed - the station, its playlist names and its covers all
-appear on the stock wheel.
+through the game's  radio. Drop your **MP3, FLAC, OGG or WAV** files into sub-folders located in `/data/vi-radio/music/`.
+Each folder becomes its own playlist, and the wheel shows its name & custom playlist art
+in the radio wheel.
 
-> [!TIP]
-> Custom is the game's hidden station — **Thrillbilly Mud Club Radio** (`0xFD094486`) — unlocked
+> Custom uses the game's hidden station — **Thrillbilly Mud Club Radio** (`0xFD094486`) — unlocked
 > onto the wheel (index 39), so it behaves like any other station: it keeps playing in the background
-> and is where you left it when you come back. Its wheel icon borrows The Vault's slot.
+> and is where you left it when you come back.
 
 ## Features
 
@@ -46,7 +43,7 @@ appear on the stock wheel.
 - **Per-playlist covers + hue-rotated stock covers** - your own `cover.png` / `cover.jpg`, or a
   built-in stock cover with a per-playlist hue rotation.
 - **Live cover switching while the wheel is open** - the cover updates live as you switch playlists,
-  with no need to reopen the wheel. We believe VI-Radio is the only repo with this.
+  with no need to reopen the wheel.
 - **Live label** - the wheel's `playlist / song / artist` line refreshes on the fly, without
   reopening the wheel.
 - **Multiple formats** - MP3 / FLAC / OGG / WAV.
@@ -54,25 +51,16 @@ appear on the stock wheel.
 
 ## Controls
 
-Every pad input VI-Radio handles goes through `rc_pad()`; there is no other binding. The playlist
-switches and L2 / R2 need the wheel **open on Custom**; the L3 + D-pad skip only works with the wheel
-**closed** (not open on Custom).
-
-**Wheel open on Custom**
-
-| Playlist switch | Previous playlist | Next playlist |
-|---|---|---|
-| **DEFAULT** (`playlist_button=0`) | **Square** | **Circle** |
-| `playlist_button=1` | **L3** | **R3** |
+**Radio Wheel Open**
 
 - **Song skip:** **L2** = previous song, **R2** = next song.
+- **Change playlist:** **Square** = previous playlist, **Circle** = next playlist.
+> Playlist controls can be changed to stock Leonida Enhanced Edition controls (L3 / R3).
+> See: Settings
 
-**Wheel closed** (not open on Custom)
+**Radio Wheel Closed**
 
 - **L3 + D-pad Left** = previous song; **L3 + D-pad Right** = next song.
-
-The L3 + D-pad skip is intentionally **off while the wheel is open** (the wheel is held with D-pad
-Left, so L3 + Left would otherwise read as "previous song"); use L2 / R2 there instead.
 
 ## Music, Paths & Custom Cover Art
 
@@ -124,19 +112,20 @@ Works alongside these mods, each with the quirk we saw (tested on console, 2026-
   when both are active (one player, no double audio), and the station survives `Unlock=1`.
 - **Leonida Enhanced Edition** - fine with `Custom radio=0` and `=1`; LEE's own Custom radio is
   skipped gracefully, and VI-Radio owns the wave-player slot.
+  
+  > **R3 + D-pad Left = Freecam quirk.** With `playlist_button=1`, **R3 = next playlist**. Leonida
+  > Enhanced Edition and stock VI-Patch bind **Freecam to R3 + D-pad Left**. Because the wheel is held
+  > open with D-pad Left, **R3-while-open lands on R3 + Left = Freecam, so the next-playlist switch never
+  > fires under LEE / VI-Patch**; **L3 = previous playlist is unaffected and works**. The default
+  > `playlist_button` and the standalone case are fine.
 - **ViceTuner** - fine.
 - **ViceFX** - fine.
 - **LPZ Framegen** - fine (a transient 7/8 signature check, inject still applied).
 - **FruityMusic** - **untested** (binaries unavailable).
 
-**R3 + D-pad Left = Freecam quirk.** With `playlist_button=1`, **R3 = next playlist**. Leonida
-Enhanced Edition and stock VI-Patch bind **Freecam to R3 + D-pad Left**. Because the wheel is held
-open with D-pad Left, **R3-while-open lands on R3 + Left = Freecam, so the next-playlist switch never
-fires under LEE / VI-Patch**; **L3 = previous playlist is unaffected and works**. The default
-`playlist_button` and the standalone case are fine.
-
-`CAVES.md` lists the exact eboot / own-block / bss byte ranges VI-Radio reserves, so other payload
-and XML authors can coexist.
+> [!TIP]
+> `CAVES.md` lists the exact eboot / own-block / bss byte ranges VI-Radio reserves, so other payload
+> and XML authors can coexist.
 
 ## Known issues & fixes
 
