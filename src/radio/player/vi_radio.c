@@ -1,7 +1,7 @@
 // VI-Patch radio player (vi-radio.elf): plays your music (mp3 / flac / wav / ogg) through the VI-Patch speaker
 // service in SceShellUI (UDP 127.0.0.1:9110, see svc/vi_radio_svc.c). Starts the service itself if needed.
 //   music:    /data/vi-radio/  and  /mnt/usb0..7/radio/
-//   settings: /data/vi-radio/radio.txt   (mode=car|always, shuffle=1, volume=70)
+//   settings: /data/vi-radio/vi-radio.txt   (mode=car|always, shuffle=1, volume=100)
 //   control:  UDP 127.0.0.1:9112 (for the VI-PATCH Settings rows) or /data/vi-radio/cmd.txt (fallback):
 //             next | prev | pause | resume | stop | vol N | mode car|always | status (UDP only: reply line)
 //   mode=car: plays only while the player is in a vehicle (read from GTA VI's memory), mode=always: everywhere.
@@ -110,29 +110,40 @@ static void drain_service_log(void) {
 }
 
 // ---------------- settings + playlist ----------------
-static int g_shuffle = 1, g_volume = 70, g_mode_car = 1;
+static int g_shuffle = 1, g_volume = 100, g_mode_car = 1;
 static double g_target = -12;                 /* loudness=: LUFS every song is levelled to (0 = off) */
 static int g_user_pause;                      /* defined below (= 1: starts Off); declared here for autostart= */
-static int g_use_tags = 1;                     /* radio.txt tags=0: song names from file names only (issue #146) */
+static int g_use_tags = 1;                     /* vi-radio.txt tags=0: song names from file names only (issue #146) */
 static void load_settings(void) {
-    FILE *f = fopen(DIR_ "/radio.txt", "r");
-    if (!f) {
-        if ((f = fopen(DIR_ "/radio.txt", "w"))) {
-            fprintf(f, "# VI-Patch radio. Put music (mp3 / flac / wav / ogg) in /data/vi-radio/ or USB:/radio/\n# mode=car: only in vehicles (pauses on foot), mode=always: everywhere\nmode=car\nshuffle=1\nvolume=70\n# autostart=1: play right away; 0: wait for Radio -> On in the VI-PATCH tab\nautostart=0\n");
+    /* the one settings file is owned by the payload (src/viradio.c): read-only here, never created/deleted */
+    char l[128];
+    int got_shuffle = 0, got_volume = 0, got_mode = 0, got_autostart = 0, got_loudness = 0, got_tags = 0;
+    FILE *f = fopen(DIR_ "/vi-radio.txt", "r");
+    if (f) {
+        while (fgets(l, sizeof l, f)) {
+            if (!strncmp(l, "shuffle=", 8)) { g_shuffle = atoi(l + 8) != 0; got_shuffle = 1; }
+            else if (!strncmp(l, "volume=", 7)) { g_volume = atoi(l + 7); got_volume = 1; }
+            else if (!strncmp(l, "mode=", 5)) { g_mode_car = strncmp(l + 5, "always", 6) != 0; got_mode = 1; }
+            else if (!strncmp(l, "autostart=", 10)) { g_user_pause = atoi(l + 10) == 0; got_autostart = 1; }
+            else if (!strncmp(l, "loudness=", 9)) { g_target = atof(l + 9); got_loudness = 1; }
+            else if (!strncmp(l, "tags=", 5)) { g_use_tags = atoi(l + 5) != 0; got_tags = 1; }
+        }
+        fclose(f);
+    }
+    /* one-time migration: a key absent from the single file falls back to the old /data/vi-radio/radio.txt */
+    if (!(got_shuffle && got_volume && got_mode && got_autostart && got_loudness && got_tags)) {
+        if ((f = fopen(DIR_ "/radio.txt", "r"))) {
+            while (fgets(l, sizeof l, f)) {
+                if (!got_shuffle && !strncmp(l, "shuffle=", 8)) g_shuffle = atoi(l + 8) != 0;
+                else if (!got_volume && !strncmp(l, "volume=", 7)) g_volume = atoi(l + 7);
+                else if (!got_mode && !strncmp(l, "mode=", 5)) g_mode_car = strncmp(l + 5, "always", 6) != 0;
+                else if (!got_autostart && !strncmp(l, "autostart=", 10)) g_user_pause = atoi(l + 10) == 0;
+                else if (!got_loudness && !strncmp(l, "loudness=", 9)) g_target = atof(l + 9);
+                else if (!got_tags && !strncmp(l, "tags=", 5)) g_use_tags = atoi(l + 5) != 0;
+            }
             fclose(f);
         }
-        return;
     }
-    char l[128];
-    while (fgets(l, sizeof l, f)) {
-        if (!strncmp(l, "shuffle=", 8)) g_shuffle = atoi(l + 8) != 0;
-        else if (!strncmp(l, "volume=", 7)) g_volume = atoi(l + 7);
-        else if (!strncmp(l, "mode=", 5)) g_mode_car = strncmp(l + 5, "always", 6) != 0;
-        else if (!strncmp(l, "autostart=", 10)) g_user_pause = atoi(l + 10) == 0;
-        else if (!strncmp(l, "loudness=", 9)) g_target = atof(l + 9);
-        else if (!strncmp(l, "tags=", 5)) g_use_tags = atoi(l + 5) != 0;
-    }
-    fclose(f);
 }
 static char *g_tracks[MAXT];
 static int g_nt;

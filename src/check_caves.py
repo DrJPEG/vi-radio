@@ -62,10 +62,12 @@ def src_files():
 
 
 def uses_patches_h(path):
-    """(addr, size, owner, where) for every patches.h line in a zone, owner from the GROUPS table."""
+    """(addr, size, owner, where) for every patches.h line in a zone, owner from the GROUPS table
+    (J: the table is gone; gCRG is the only group left, so its owner is set directly)."""
     text = open(path, encoding="utf-8").read()
     names = dict(re.findall(r'\{\s*"([^"]+)"\s*,\s*\d+\s*,\s*[^,]+,\s*(\w+)\s*\}', text))
     owner_of = {arr: name for name, arr in names.items()}
+    owner_of.setdefault("gCRG", "Custom radio")
     out, arr = [], None
     for n, line in enumerate(text.splitlines(), 1):
         m = re.match(r"\s*static const struct pline (\w+)\[\]", line)

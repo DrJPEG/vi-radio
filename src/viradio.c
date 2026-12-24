@@ -43,6 +43,7 @@
 #include "sig_values.h"
 #include "sig_table.h"
 #include "text_store.h"
+#include "version.h"                 /* VI_RADIO_VERSION / VI_RADIO_STEP (used by load_config's template too) */
 
 /* Default VI icon / stock cover (128x128 RGBA) for the Custom radio wheel, used when a folder has no cover:
    each playlist gets its own hue-rotated variant of this image (stock_variant below).
@@ -2113,7 +2114,6 @@ int bm_protect_rwx(pid_t pid, uint64_t addr, uint64_t len);
 #define RADIO_MENU 0
 #endif
 
-#define VERSION   "1.9.1"
 #define GAME_VERSION "01.002.001"   /* signature table / live checks */
 #define DIR_      "/data/vi-radio"
 #define LOGDIR_   "/data/vi-radio"   /* our log only; stock VI-Patch keeps /data/vi-patch/payload.log */
@@ -2266,42 +2266,100 @@ static void sig_load(uint64_t base) {
     if (disk) free(disk);
 }
 
-/* ------------------------------------------------------------ config: /data/vi-radio/vi-radio.txt */
+/* ------------------------------------------------------------ config: /data/vi-radio/vi-radio.txt
+   The ONE VI-Radio settings file: created on first run, regenerated once when an old (pre-J) format is
+   found, and read again at every GTA VI start. The radio patch set is always on; the file only holds the
+   player options (mode, shuffle, volume, autostart, loudness, tags, live_label, playlist_button). */
 #define CFG DIR_ "/vi-radio.txt"
-static int g_on[32];
-/* Standalone: only the Custom radio group (gCRG) may ever be applied, regardless of what vi-radio.txt says.
-   All other patches are dead in this build. */
-static void radio_only_config(int n) {
-    for (int i = 0; i < n; i++) {
-        const struct pgroup *g = &GROUPS[i];
-        int wanted = (g->l == gCRG) ? 1 : 0;
-        g_on[i] = wanted;   /* radio patches only; nothing else */
+#define CFG_HDR "# VI-Radio "
+/* name + the "name=default" line written to the file. The readers for these keys arrive in steps 3/4. */
+static const struct { const char *name; const char *line; } g_cfg_keys[] = {
+    { "mode",            "mode=car" },
+    { "shuffle",         "shuffle=1" },
+    { "volume",          "volume=100" },
+    { "autostart",       "autostart=0" },
+    { "loudness",        "loudness=-12" },
+    { "tags",            "tags=1" },
+    { "live_label",      "live_label=2" },
+    { "playlist_button", "playlist_button=0" },
+};
+#define N_CFG ((int)(sizeof g_cfg_keys / sizeof g_cfg_keys[0]))
+
+/* The one radio patch set (gCRG), applied unconditionally once the R0 signature gate passed (radio_wanted()).
+   The old GROUPS table and the "Custom radio" on/off toggle are gone (J). */
+static const struct pgroup g_radio = { "Radio", 1, 2, gCRG };
+
+/* read one "key=<value>" line from a pre-J settings file (played back verbatim): 0 = not found / unreadable.
+   The players' / payload's old files keep the same key= idiom; a blank value counts as absent. */
+static int cfg_read_old(const char *path, const char *key, char *out, size_t n) {
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char b[512]; size_t kl = strlen(key); int got = 0;
+    while (!got && fgets(b, sizeof b, f)) {
+        char *k = b; while (*k == ' ' || *k == '\t') k++;
+        if (*k == '#' || strncmp(k, key, kl) || k[kl] != '=') continue;
+        char *v = k + kl + 1; size_t vl = strlen(v);
+        while (vl && (v[vl - 1] == '\n' || v[vl - 1] == '\r' || v[vl - 1] == ' ' || v[vl - 1] == '\t')) v[--vl] = 0;
+        if (!vl) continue;
+        snprintf(out, n, "%s", v); got = 1;
+    }
+    fclose(f);
+    return got;
+}
+/* seed a generated template line: old value from /data/vi-radio/radio.txt, then the payload's old
+   /data/vi-radio/music/radio.txt, else the built-in default (out is left as the default when neither has it) */
+static void cfg_seed(char *out, size_t n, const char *key, const char *def) {
+    snprintf(out, n, "%s", def);
+    if (cfg_read_old(DIR_ "/radio.txt", key, out, n)) return;
+    cfg_read_old(DIR_ "/music/radio.txt", key, out, n);
+}
+
+static void cfg_template(FILE *f) {
+    fprintf(f, CFG_HDR VI_RADIO_VERSION " - " TITLE " " GAME_VERSION "\n"
+               "# VI-Radio, the one radio payload. Edit this file over FTP; it is read again\n"
+               "# at every GTA VI start (the payload stays running until rest mode / power off).\n"
+               "# Missing lines are added with their default at the next start.\n"
+               "# mode            car | always  car: only in vehicles (default); always: everywhere\n"
+               "# shuffle         1 | 0         1: random song (default); 0: folder order\n"
+               "# volume          0..100        player volume in percent (default 100)\n"
+               "# autostart       1 | 0         1: play at once; 0: wait for Radio -> On (default 0)\n"
+               "# loudness        LUFS, e.g. -12  player loudness, 0 = no change (default -12)\n"
+               "# tags            1 | 0         1: title/artist from the file tags (default); 0: file name\n"
+               "# live_label      0 | 1 | 2     0: off; 1: neighbour hop; 2: same-station refresh (default 2)\n"
+               "# playlist_button 0 | 1         0: Square previous / Circle next (default); 1: L3 previous / R3 next\n"
+               "# Music: /data/vi-radio/music, /data/vi-patch/radio or USB:/radio (or USB:/music).\n"
+               "\n");
+    char seed[128];
+    for (int i = 0; i < N_CFG; i++) {
+        const char *def = strchr(g_cfg_keys[i].line, '=') + 1;     /* built-in default = the part after '=' */
+        cfg_seed(seed, sizeof seed, g_cfg_keys[i].name, def);
+        fprintf(f, "%s=%s\n", g_cfg_keys[i].name, seed);
     }
 }
-static void load_config(int n) {
-    for (int i = 0; i < n; i++) g_on[i] = GROUPS[i].def;
+static int g_plbtn;   /* vi-radio.txt playlist_button: 0 = Square previous / Circle next (default), 1 = L3 previous / R3 next */
+static void load_config(void) {
+    /* read the wheel's playlist-switch button pair here (0 or 1, default 0): anything non-zero counts as 1 */
+    char pb[32];
+    g_plbtn = cfg_read_old(CFG, "playlist_button", pb, sizeof pb) ? (atoi(pb) ? 1 : 0) : 0;
+    char first[128] = "", b[512] = "";
+    int have = 0;
     FILE *f = fopen(CFG, "r");
-    if (!f) {
-        f = fopen(CFG, "w");
-        if (f) {
-            fprintf(f, "# VI-Patch Payload " VERSION ": 1 = on, 0 = off. Edit over FTP; it is read again\n"
-                       "# every time GTA VI starts (the payload stays running until rest mode / power off).\n"
-                       "# 1080p = render at 1080p instead of 1440p (use with 60 FPS for a steadier frame rate).\n"
-                       "# 40 FPS needs 120 Hz output (the 120 Hz switch does it; on a 60 Hz TV it gives 20).\n"
-                       "# Use 60 FPS OR 40 FPS, not both.\n"
-                       "# 120 Hz = the payload switches the video output to 120 Hz itself (no PS Patch System needed; the display must support it).\n"
-                       "# First person: R3 + D-pad Right. No clothing: R3 + D-pad Down. Freecam: R3 + D-pad Left.\n"
-                       "# Radio: L3 + D-pad Right/Left = next/previous song on Custom.\n"
-                       "# Gyro aim: VI-Radio tab > Camera > Gyro Aim (hold L2 on foot, turn the controller); more in gyro.txt.\n"
-                       "# Radio: music in /data/vi-radio/radio or USB:/radio plays on the Custom station of the radio wheel.\n"
-                       "\n\n");
-            for (int i = 0; i < n; i++) fprintf(f, "%s=%d\n", GROUPS[i].name, GROUPS[i].def);
-            fclose(f);
-        }
-        lg("no config: wrote defaults to " CFG);
+    if (f) {
+        have = 1;
+        while (fgets(b, sizeof b, f)) if (b[0] != '\n' && b[0] != '\r' && b[0] != 0) break;
+        snprintf(first, sizeof first, "%s", b);
+        fclose(f);
+    }
+    /* no file, or an old / foreign format (the first line is not our header): write the template fresh */
+    if (!have || strncmp(first, CFG_HDR, strlen(CFG_HDR))) {
+        if ((f = fopen(CFG, "w"))) { cfg_template(f); fclose(f); lg("config: wrote the template to " CFG); }
+        else lg("config: cannot write " CFG);
         return;
     }
-    char b[256]; int seen[32] = {0}, lastnl = 1;
+    /* our file: append every documented line that is missing, leaving the present values alone */
+    static int seen[N_CFG]; int lastnl = 1;
+    for (int i = 0; i < N_CFG; i++) seen[i] = 0;
+    if (!(f = fopen(CFG, "r"))) return;
     while (fgets(b, sizeof b, f)) {
         size_t bl = strlen(b); lastnl = bl && b[bl - 1] == '\n';
         char *eq = strchr(b, '=');
@@ -2310,21 +2368,14 @@ static void load_config(int n) {
         char *k = b, *e = eq - 1;
         while (*k == ' ' || *k == '\t') k++;
         while (e >= k && (*e == ' ' || *e == '\t')) *e-- = 0;
-        int i;
-        if (!strcasecmp(k, "No Dynamic Gradient")) k = "No Dark Edges";   /* old name from 1.6 test builds */
-        for (i = 0; i < n; i++) if (!strcasecmp(k, GROUPS[i].name)) { g_on[i] = atoi(eq + 1) != 0; seen[i] = 1; break; }
-        if (i == n) lg("config: unknown patch '%s'", k);
+        for (int i = 0; i < N_CFG; i++) if (!strcasecmp(k, g_cfg_keys[i].name)) { seen[i] = 1; break; }
     }
     fclose(f);
-    /* a newer payload has patches the file does not list yet: add them with their default */
-    for (int i = 0; i < n; i++) {
-        if (seen[i]) continue;
-        if ((f = fopen(CFG, "a"))) {
-            if (!lastnl) { fputc('\n', f); lastnl = 1; }
-            fprintf(f, "%s=%d\n", GROUPS[i].name, GROUPS[i].def);
-            fclose(f);
-        }
-        lg("config: added new patch line '%s=%d'", GROUPS[i].name, GROUPS[i].def);
+    int add = 0; for (int i = 0; i < N_CFG; i++) if (!seen[i]) add = 1;
+    if (add && (f = fopen(CFG, "a"))) {
+        if (!lastnl) fputc('\n', f);
+        for (int i = 0; i < N_CFG; i++) if (!seen[i]) { fprintf(f, "%s\n", g_cfg_keys[i].line); lg("config: added missing line '%s'", g_cfg_keys[i].line); }
+        fclose(f);
     }
 }
 
@@ -2471,10 +2522,6 @@ static int own_ensure(pid_t pid, uint64_t base) {
 
     return g_own = 1;
 }
-static int in_own(const struct pgroup *g) {
-    for (int i = 0; i < g->n; i++) if (g->l[i].rva >= OWN_RVA && g->l[i].rva < OWN_RVA + OWN_SZ) return 1;
-    return 0;
-}
 
 static int row_here(uint32_t rva, uint32_t key) { uint32_t w = 0; return !phys_rw(g_base + rva, &w, 4, 0) && w == key; }
 
@@ -2516,7 +2563,6 @@ static int code_is(uint32_t rva, const char *hex) {       /* bytes at rva == hex
     return n <= 16 && !phys_rw(g_base + rva, cur, n, 0) && !memcmp(cur, want, n);
 }
 
-static int cfg_index(const char *name) { for (int i = 0; i < (int)(sizeof GROUPS / sizeof GROUPS[0]); i++) if (!strcmp(GROUPS[i].name, name)) return i; return -1; }
 static int nocase_n(const char *a, const char *b, size_t n) {   /* no strncasecmp import on the PS5 */
     for (size_t i = 0; i < n; i++) { char x = a[i], y = b[i]; if (x >= 'A' && x <= 'Z') x |= 0x20; if (y >= 'A' && y <= 'Z') y |= 0x20; if (x != y || !x) return 0; }
     return 1;
@@ -2552,7 +2598,6 @@ static float g_mb_save[2];
 #include "vi_radio_elf.h"
 #define RADIO_DIR DIR_ "/music"
 #include "radio_scan.h"             /* #204: root + first-level album folders, same places the player scans */
-#include "version.h"
 static int music_present(void) {
     if (dir_has_music(RADIO_DIR)) return 1;
     // Fallback: also check old VI-Patch radio directory for backward compatibility
@@ -2580,8 +2625,8 @@ static int player_running(void) {           /* our player holds UDP 127.0.0.1:47
     close(s); return busy;
 }
 /* Radio Volume row (VI-Radio > Experimental, row 10): 0..10 = 0..100 % of the player's own stream (vi-radio-pl.elf "vol N",
-   pkt 5 to its audio service). Not the game or the PS5 system volume. Default 6 (60 %, the player's own default is 70).
-   Saved in radiovol.txt; written into radio.txt before the player starts, so it starts at that level with no notification. */
+   pkt 5 to its audio service). Not the game or the PS5 system volume. Default 10 (100 %, the player's own default is 100).
+   Saved in radiovol.txt; written into vi-radio.txt before the player starts, so it starts at that level with no notification. */
 #define RADVOL_FILE DIR_ "/radiovol.txt"
 #define RADVOL_DEF  10u
 static int g_rv_last = -1;
@@ -2591,31 +2636,29 @@ static uint32_t radvol_saved(void) {
     return s < 0 || s > 10 ? RADVOL_DEF : (uint32_t)s;
 }
 static void radvol_save(uint32_t v) { FILE *m = fopen(RADVOL_FILE, "w"); if (m) { fprintf(m, "%u\n", v); fclose(m); } }
-static void radio_txt_volume(int pct) {      /* volume= line of the player's radio.txt (other lines kept as they are) */
+static void radio_txt_volume(int pct) {      /* volume= line of vi-radio.txt (the one settings file; other lines kept as they are) */
     char buf[2048], out[2200]; size_t n = 0, o = 0; int done = 0;
-    FILE *f = fopen(RADIO_DIR "/radio.txt", "r");
+    FILE *f = fopen(CFG, "r");
     int had = f != NULL;
     if (f) { n = fread(buf, 1, sizeof buf - 1, f); fclose(f); }
     buf[n] = 0;
-    if (!had) {                              /* same text the player writes when the file is missing, our volume */
-        o = (size_t)snprintf(out, sizeof out, "# VI-Radio radio. Put music (mp3 / flac / wav / ogg) in /data/vi-radio/music/ or /data/vi-patch/radio/ or USB:/radio/ or USB:/music/\n"
-            "# mode=car: only in vehicles (pauses on foot), mode=always: everywhere\nmode=car\nshuffle=1\nvolume=%d\n"
-            "# autostart=1: play right away; 0: wait for Radio -> On in the VI-Radio tab\nautostart=0\n", pct);
-    } else {
+    if (had) {
         for (char *l = buf; *l && o < sizeof out - 64;) {
             char *e = strchr(l, '\n'); size_t len = e ? (size_t)(e - l) + 1 : strlen(l);
             if (!strncmp(l, "volume=", 7)) { o += (size_t)snprintf(out + o, sizeof out - o, "volume=%d\n", pct); done = 1; }
             else { memcpy(out + o, l, len); o += len; }
             l += len;
         }
-        if (!done) o += (size_t)snprintf(out + o, sizeof out - o, "%svolume=%d\n", (o && out[o - 1] != '\n') ? "\n" : "", pct);
+    } else {                                 /* no file yet: seed the header load_config() expects, then the key */
+        o = (size_t)snprintf(out, sizeof out, CFG_HDR "%s\n", VI_RADIO_VERSION " - " TITLE " " GAME_VERSION);
     }
-    if ((f = fopen(RADIO_DIR "/radio.txt", "w"))) { fwrite(out, 1, o, f); fclose(f); }
+    if (!done) o += (size_t)snprintf(out + o, sizeof out - o, "%svolume=%d\n", (o && out[o - 1] != '\n') ? "\n" : "", pct);
+    if ((f = fopen(CFG, "w"))) { fwrite(out, 1, o, f); fclose(f); }
 }
 /* Custom radio is ON when the payload is loaded and the R0 signature gate passed; no config toggle. */
 static int radio_wanted(void) { return g_sig_state != SIG_STATE_DRIFT && g_sig_state != SIG_STATE_PARSE; }  /* R0: drift/parse disables the radio path */
 static void player_start(void) {
-    if (!radio_wanted()) { lg("Radio: Custom radio is off (signature drift or config): player not started"); return; }
+    if (!radio_wanted()) { lg("Radio: signature drift: player not started"); return; }
     mkdir(RADIO_DIR, 0777);
     if (player_running()) { lg("Radio: player already running"); return; }
     if (!music_present()) { lg("Radio: no music in " RADIO_DIR " or /data/vi-patch/radio or USB:/radio/ or USB:/music/, player not started"); return; }
@@ -2672,7 +2715,7 @@ static int ip_npics(void); static const uint8_t *fic_pixels(int k); static int t
 static void rc_tick(void) {
     if (!radio_wanted()) return;
     if (g_own_pending) return;               /* its caves live in the own memory block: made first */
-    if (!g_own) { if (g_rc_state >= 0) { lg("Radio: own memory block not in the game: Custom radio off this game"); g_rc_state = -1; } return; }
+    if (!g_own) { if (g_rc_state >= 0) { lg("Radio: own memory block not in the game: off this game"); g_rc_state = -1; } return; }
     if (g_rc_state < 0) return;
     uint64_t obj = 0; uint32_t count = 0, wheel = 0; uint64_t ped = 0;
     rc_rd(g_base + 0xDCEC6C0u, &obj, 8);
@@ -2688,7 +2731,7 @@ static void rc_tick(void) {
         if (++g_rc_stable < 10) return;
         if (!music_present()) { lg("Radio: no music, Custom station not added"); g_rc_state = -1; return; }
         if (ri_wanted()) { lg("Radio: radio list stable (141 / 22): inject mode, hidden station unlock (no clone)"); ri_unlock(obj); g_rc_state = 2; g_rc_play = 0; return; }
-        lg("Radio: clone mode retired: set no tv.txt in RADIO_DIR (inject) to enable Custom radio"); g_rc_state = -1;
+        lg("Radio: clone mode retired: set no tv.txt in RADIO_DIR (inject) to enable the radio"); g_rc_state = -1;
         return;
     }
 }
@@ -2697,6 +2740,10 @@ static void rc_tick(void) {
    Polled every 50 ms by game_loop while playing; acts on the press edge. Read only. */
 #define PAD0_HELD 0xE063660u
 static uint32_t g_pad_last;
+/* J6 pad probe: raw CPad held word at PAD0_HELD; gated on /data/vi-radio/j6-pad.txt
+   (inert unless the marker exists). g_j6_last / g_j6_seen hold the previous logged value. */
+static uint32_t g_j6_last = 0;
+static int g_j6_seen = 0;
 /* R2 / L2 with the radio wheel open on Custom = next / previous song (the wheel's own L1 / R1 change station). From
    lowbit's viradio (PR #122, live-checked there): pad held R2 0x2, L2 0x1. Radio wheel open (issue #139, by lowbit, PR #174:
    the weapon wheel and slow-motion abilities set the same slow time bit 0x04 of 0xADB71AC, so R2 / L2 / L3 acted there
@@ -3128,13 +3175,16 @@ static void rc_pad(void) {
     }
 
     if (in_wheel) {
-        /* Playlist switch with the wheel open on Custom: R3 = next folder, L3 = previous folder, wrapping round
-           over the folders with songs (folders in Custom, issues #131 / #149). Pads: L3 0x200, R3 0x400, Left 0x8000.
+        /* Playlist switch with the wheel open on Custom, wrapping round over the folders with songs (folders in
+           Custom, issues #131 / #149). Button pair from vi-radio.txt playlist_button (g_plbtn): 0 (default) = Square
+           0x80 previous / Circle 0x20 next; 1 = L3 0x200 previous / R3 0x400 next. Pads: Left 0x8000.
            Freecam was a VI-Patch-only feature (deleted in P2), so R3 is free here; the L3 + D-pad song skip is off
            while the wheel is open (the wheel is held with D-pad Left, so L3 + Left would also read as "previous
            song"); R2 / L2 below still skip songs there. */
-        int nx = (h & 0x400) && !(g_pad_last & 0x400);   /* R3 press edge = next playlist */
-        int pv = (h & 0x200) && !(g_pad_last & 0x200);   /* L3 press edge = previous playlist */
+        uint32_t nxb = g_plbtn ? 0x400 : 0x20, pvb = g_plbtn ? 0x200 : 0x80;   /* next / previous held bits */
+        const char *nxn = g_plbtn ? "R3" : "Circle", *pvn = g_plbtn ? "L3" : "Square";
+        int nx = (h & nxb) && !(g_pad_last & nxb);   /* next press edge = next playlist */
+        int pv = (h & pvb) && !(g_pad_last & pvb);   /* previous press edge = previous playlist */
         if ((nx || pv) && g_fic_n > 1) {
             int k = g_fold;
             for (int i = 0; i < g_fic_n; i++) {
@@ -3149,7 +3199,7 @@ static void rc_pad(void) {
                 if (g_show_k >= 0) { m3_repaint(g_fold); }
                 fic_save();
                 lg("Radio folders: switch to folder %d: entry published", k);
-                lg("Radio: wheel open on Custom: %s: folder %d -> %d (%s)", nx ? "R3" : "L3", was, k, g_fic_name[k]);
+                lg("Radio: wheel open on Custom: %s: folder %d -> %d (%s)", nx ? nxn : pvn, was, k, g_fic_name[k]);
             }
         }
     } else {
@@ -3335,11 +3385,11 @@ static void ri_install(void) {
     if (phys_rw(g_base + RI_VT, &slot, 8, 0) || (slot != g_base + RI_GENF && slot != cave_va)) {
         /* Two radio payloads must never drive the same ring. Whoever owns the wave-player slot first
            wins; we log and back off instead of overwriting a foreign cave. */
-        lg("Radio inject: another radio owns the wave player slot (%llx, want %llx): Custom radio off to avoid conflict",
+        lg("Radio inject: another radio owns the wave player slot (%llx, want %llx): radio off to avoid conflict",
            (unsigned long long)slot, (unsigned long long)(g_base + RI_GENF));
         if (!g_ri_conflict_notified) {
             g_ri_conflict_notified = 1;
-            notify("Custom radio: another radio is active; Custom radio off to avoid conflict");
+            notify("Radio: another radio is active; radio off to avoid conflict");
         }
         g_ri = -1; return;
     }
@@ -3552,14 +3602,18 @@ static void ri_label(void) {
     if (active != seen) { seen = active; seen_t = now_ms(); }
     if (now_ms() - seen_t >= 500) g_lbl_on = seen;
     phys_rw(g_base + RI_STG, song, sizeof song - 1, 0);
-    if (g_lbl_on && song[0]) {                     /* L2 / R2 skip hint + L3 / R3 playlist hint, the game's own glyphs */
-        /* Skip-song hint (L2/R2) always; the playlist-switch hint (L3 = previous, R3 = next) only when more than one
-           playlist exists. INPUT_SCRIPT_LS / RS are the game's input-name glyphs for L3 / R3, next to INPUT_SCRIPT_LT
-           / RT (Leonida EE precedent, 2026-12-24). */
+    if (g_lbl_on && song[0]) {                     /* L2 / R2 skip hint + playlist hint (glyphs follow playlist_button), the game's own glyphs */
+        /* Skip-song hint (L2/R2) always; the playlist-switch hint only when more than one playlist exists, and its
+           glyphs follow playlist_button (g_plbtn): 0 = INPUT_SCRIPT_RLEFT / RRIGHT (Square / Circle), 1 = LS / RS
+           (L3 / R3). LS / RS / LT / RT are the game's input-name glyphs, next to RLEFT / RRIGHT (Leonida EE
+           precedent, 2026-12-24). */
         char hint[128];
-        if (g_fic_n > 1)
-            snprintf(hint, sizeof hint, "~n~~n~~INPUT_SCRIPT_LT~ / ~INPUT_SCRIPT_RT~ Skip Song | ~INPUT_SCRIPT_LS~ / ~INPUT_SCRIPT_RS~ Prev / Next Playlist");
-        else
+        if (g_fic_n > 1) {
+            if (g_plbtn)   /* playlist_button=1: L3 previous / R3 next (current) */
+                snprintf(hint, sizeof hint, "~n~~n~~INPUT_SCRIPT_LT~ / ~INPUT_SCRIPT_RT~ Skip Song | ~INPUT_SCRIPT_LS~ / ~INPUT_SCRIPT_RS~ Prev / Next Playlist");
+            else           /* playlist_button=0 (default): Square previous / Circle next */
+                snprintf(hint, sizeof hint, "~n~~n~~INPUT_SCRIPT_LT~ / ~INPUT_SCRIPT_RT~ Skip Song | ~INPUT_SCRIPT_RLEFT~ / ~INPUT_SCRIPT_RRIGHT~ Prev / Next Playlist");
+        } else
             snprintf(hint, sizeof hint, "~n~~n~~INPUT_SCRIPT_LT~ / ~INPUT_SCRIPT_RT~ Skip Song");
         /* the player writes the lines itself (<= 80 bytes): station or folder ~n~ title [~n~ artist]; an older player
            wrote one line "Artist - Title" without a ~n~, then "Custom" goes on top as before */
@@ -3630,14 +3684,14 @@ static void lv_unmute_tick(void) {      /* 1.5 s after the hop ended; at once wh
    above): the wheel builds a station's label only on a selection change, queued as a script event for listener
    0x2C790E9C. A new song text (ri_label, only when both texts carry a song) = a request; lv_tick serves it when the
    wheel has sat on Custom quietly for 0.15 s (queue empty with its head unchanged, buttons quiet), by queueing one
-   event for Custom itself (radio.txt live_label=2, default: same-station refresh) or for the neighbour
+   event for Custom itself (vi-radio.txt live_label=2, default: same-station refresh) or for the neighbour
    (live_label=1), then following it to the end: the wheel rebuilds the label at once. Each write re-reads the queue
    before and after the slot; any difference = the wheel pushed: our event is not used / theirs stands. An event not
    served in 2 s is taken back out, never left to fire later. Verify: radio on the station of the wheel's last own
    event; still wrong = off for this game. At most one hop per label text, 0.7 s apart; 2 failures = off for this
    game; any read failing = nothing written. */
 #define LV_PAD_RX 0xE063670u                      /* pad 0 +0x40 RX, +0x44 RY floats (GYRO-SYSTEM.md; right stick verified) */
-static int g_lv_cfg = -1, g_lv_off;              /* radio.txt live_label (read once per game); 1 = off for this game */
+static int g_lv_cfg = -1, g_lv_off;              /* vi-radio.txt live_label (read once per game); 1 = off for this game */
 static struct {
     int stage, fails, heal; int64_t t, open_t, pad_t, q_t, last_hop;
     uint32_t pad_last, q_head, q_cap, head0, idx, other;
@@ -3647,13 +3701,17 @@ static void lv_reset(void) { memset(&g_lv, 0, sizeof g_lv); g_lv_cfg = -1; g_lv_
 static int lv_cfg(void) {
     if (g_lv_cfg >= 0) return g_lv_cfg;
     /* default 2 (console 2026-12-04: the same-station refresh is smooth, ~65 ms, names stay right with the tail fix);
-       radio.txt live_label=0 off, 1 = the old neighbour hop */
-    FILE *f = fopen(RADIO_DIR "/radio.txt", "r"); char l[128];
+       vi-radio.txt live_label=0 off, 1 = the old neighbour hop */
+    FILE *f = fopen(CFG, "r"); char l[128]; int got = 0;
     g_lv_cfg = 2;
     /* 1 = hop via the neighbour station; 2 = one "focus Custom" event for Custom itself (no hop, no flicker; test
        2026-12-04: the game's own list code re-sends focus for the current index to refresh, LVBUG.md) */
-    if (f) { while (fgets(l, sizeof l, f)) if (!strncmp(l, "live_label=", 11)) { int v = atoi(l + 11); g_lv_cfg = v == 1 || v == 2 ? v : 0; } fclose(f); }
-    lg("Radio live label: %s (radio.txt live_label=%d)", g_lv_cfg == 2 ? "on, same-station refresh" : g_lv_cfg ? "on, hop" : "off", g_lv_cfg);
+    if (f) { while (fgets(l, sizeof l, f)) if (!strncmp(l, "live_label=", 11)) { int v = atoi(l + 11); g_lv_cfg = v == 1 || v == 2 ? v : 0; got = 1; } fclose(f); }
+    if (!got && (f = fopen(RADIO_DIR "/radio.txt", "r"))) {   /* one-time migration from the old player file */
+        while (fgets(l, sizeof l, f)) if (!strncmp(l, "live_label=", 11)) { int v = atoi(l + 11); g_lv_cfg = v == 1 || v == 2 ? v : 0; }
+        fclose(f);
+    }
+    lg("Radio live label: %s (vi-radio.txt live_label=%d)", g_lv_cfg == 2 ? "on, same-station refresh" : g_lv_cfg ? "on, hop" : "off", g_lv_cfg);
     return g_lv_cfg;
 }
 /* newest station selection in the ring (an X press queues 0xB841988C after it: lowbit, PR #175); 0 = found */
@@ -4339,8 +4397,8 @@ static void own_tick(void) {
     if (r <= 0) {                                          /* not made: retry with backoff, then skip for this game */
         if (++g_own_try >= OWN_TRIES) {
             g_own_pending = 0; last_n = -1; g_own_try = 0; g_own_next_t = 0;
-            lg("Standalone radio: own memory block not made after %d tries: Custom radio disabled this game", OWN_TRIES);
-            notify("Custom radio: own memory block unavailable; radio disabled.");
+            lg("Standalone radio: own memory block not made after %d tries: radio disabled this game", OWN_TRIES);
+            notify("Radio: own memory block unavailable; radio disabled.");
             player_cmd("pause");
             return;
         }
@@ -4353,15 +4411,13 @@ static void own_tick(void) {
     /* Write cover worker control block (P3-B step 5.2a) */
     cw_write_control_block(g_pid, g_base);
 
-    int ng = sizeof GROUPS / sizeof GROUPS[0], ok = 0, bad = 0;
-    for (int i = 0; i < ng; i++) {
-        const struct pgroup *g = &GROUPS[i];
-        if (!g_on[i] || !in_own(g)) continue;
+    int bad = 0;
+    const struct pgroup *g = &g_radio;
+    if (radio_wanted()) {                       /* J: one radio set, applied unconditionally (sig gate only) */
         int st = g_own ? group_state(g_base, g) : S_FAIL;
-        if (st == S_DONE) { lg("%s: already in place (own memory block)", g->name); continue; }
-        if (st != S_ORIG) log_mixed(g_base, g);
-        if (st != S_ORIG || apply_group(g_base, g)) { lg("%s: SKIPPED (own memory block %s, state %d)", g->name, g_own ? "there" : "not made", st); bad++; continue; }
-        lg("%s: applied (own memory block)", g->name); ok++;
+        if (st == S_DONE) lg("%s: already in place (own memory block)", g->name);
+        else if (st == S_ORIG && !apply_group(g_base, g)) lg("%s: applied (own memory block)", g->name);
+        else { if (st != S_ORIG) log_mixed(g_base, g); lg("%s: SKIPPED (own memory block %s, state %d)", g->name, g_own ? "there" : "not made", st); bad++; }
     }
     if (bad) notify("%d patches could not be added (see /data/vi-radio/radio.log)", bad);
 }
@@ -4615,6 +4671,14 @@ static void game_loop(pid_t pid, uint64_t base) {
             usleep((useconds_t)(wait < 50 ? wait : 50) * 1000);
             if (proc_cr3(g_pid) != g_cr3) { alive = 0; break; }   /* game gone: never walk its freed page tables */
             rc_pad();
+    if (access(DIR_ "/j6-pad.txt", F_OK) == 0) {
+        uint32_t h = 0;
+        if (!rc_rd(g_base + PAD0_HELD, &h, 4)) {
+            if (g_j6_seen && h != g_j6_last)
+                lg("J6PAD bits=0x%08x chg=0x%08x open=%d", h, h ^ g_j6_last, wheel_on_custom());
+            g_j6_last = h; g_j6_seen = 1;
+        }
+    }
             ic_follow();
             if (g_game && g_rc_state == 2 && g_ri == 1) ri_label();   /* new song text within 50 ms (was 250 ms) */
             lv_tick();
@@ -4645,7 +4709,7 @@ static pid_t wait_game(void) {
 }
 
 /* patch the game that just started (or was already running); returns its eboot base, 0 = not reachable */
-static uint64_t patch_game(pid_t pid, int n) {
+static uint64_t patch_game(pid_t pid) {
     uint64_t base = 0;
     for (int i = 0; i < 4000 && !(base = eboot_base(pid)); i++) usleep(5000);
     for (int i = 0; i < 1000 && !(g_cr3 = proc_cr3(pid)); i++) usleep(10000);
@@ -4656,67 +4720,19 @@ static uint64_t patch_game(pid_t pid, int n) {
     g_own = 0; g_own_pending = 1; g_own_try = 0; g_own_next_t = 0;
 
     int ok = 0, already = 0, skipped = 0, later = 0;
-    int st[32];
-    /* wait until the code is loaded: every group either original or already patched (max 60 s) */
-    for (int t = 0; t < 3000; t++) {
-        int ready = 1;
-        for (int i = 0; i < n; i++) { if (!g_on[i] || (in_own(&GROUPS[i]) && !g_own)) continue; st[i] = group_state(base, &GROUPS[i]); if (st[i] == S_FAIL || st[i] == S_MIXED) ready = 0; }
-        if (ready) break;
-        usleep(20000);
-    }
 
-    /* R0: evaluate signatures now that the code pages are readable (the readiness loop
-       above waited for our own group bytes). Never write before this gate. */
+    /* R0: evaluate signatures now that the game is up (its pages are readable). Never write before this gate;
+       radio_wanted() then keeps own_tick from applying the radio set on a drift/parse. */
     sig_load(base);
     if (g_sig_state == SIG_STATE_DRIFT || g_sig_state == SIG_STATE_PARSE) {
-        int off = 0;
-        for (int i = 0; i < n; i++) if (GROUPS[i].l == gCRG) { g_on[i] = 0; off++; }
-        lg("sig: version drift: %d radio group(s) disabled, no writes", off);
-        notify("Custom radio disabled: game signature drift (%d/%d checks)", g_sig_passed, g_sig_checks);
+        lg("sig: version drift: radio off, no writes");
+        notify("Radio disabled: game signature drift (%d/%d checks)", g_sig_passed, g_sig_checks);
         player_cmd("pause");
     }
 
-    /* Check if any non-own-block patches need to be applied (i.e. we'll actually write eboot text) */
-    int need_stop = 0;
-    for (int i = 0; i < n; i++) {
-        const struct pgroup *g = &GROUPS[i];
-        if (!g_on[i]) continue;
-        if (in_own(g)) continue;                    /* own-block patches applied later in own_tick */
-        
-        if (st[i] == S_DONE) continue;              /* already in place */
-        if (st[i] != S_ORIG) continue;              /* will be skipped */
-        need_stop = 1; break;
-    }
-
-    /* Stop the game while we patch eboot text to avoid racing with executing code.
-       Guard: only stop if we actually have patches to apply, and only if the process isn't already stopped. */
-    int stopped = 0;
-    if (need_stop) {
-        if (kill(pid, SIGSTOP) == 0) {
-            stopped = 1;
-            lg("patch_game: stopped game for eboot text patches");
-        } else {
-            lg("patch_game: SIGSTOP failed (errno %d), proceeding without stop", errno);
-        }
-    }
-
-    for (int i = 0; i < n; i++) {
-        const struct pgroup *g = &GROUPS[i];
-        if (!g_on[i]) continue;
-        if (in_own(g)) { lg("%s: later, once the game has started (own memory block)", g->name); later++; continue; }
-        
-        if (st[i] == S_ORIG) st[i] = group_state(base, g);   /* re-check: an earlier patch may share these bytes */
-        if (st[i] == S_DONE) { lg("%s: already in place", g->name); already++; continue; }
-        if (st[i] != S_ORIG) { lg("%s: SKIPPED (bytes are not 01.002.001 originals, state %d)", g->name, st[i]); skipped++; continue; }
-        if (apply_group(base, g)) { skipped++; continue; }
-        lg("%s: applied", g->name); ok++;
-    }
-
-    /* Resume the game if we stopped it */
-    if (stopped) {
-        kill(pid, SIGCONT);
-        lg("patch_game: resumed game");
-    }
+    /* the one radio set (g_radio) lives in the own memory block: own_tick applies it once the block exists */
+    lg("%s: later, once the game has started (own memory block)", g_radio.name);
+    later = 1;
 
     /* boot summary: log only (no on-screen notification) */
     lg("done: %d applied, %d already, %d skipped, %d later", ok, already, skipped, later);
@@ -4737,10 +4753,8 @@ int main(void) {
     blocklog_open();
     lg("VI-Radio v%s (%s) fw %08x", VI_RADIO_VERSION, VI_RADIO_STEP, kernel_get_fw_version());
 
-    int ng = sizeof GROUPS / sizeof GROUPS[0];
-    load_config(ng);
-    radio_only_config(ng);
-    for (int i = 0; i < ng; i++) lg("%s=%d", GROUPS[i].name, g_on[i]);
+    load_config();
+    lg("%s: always on (R0 sig gate)", g_radio.name);
     player_start();                          /* radio player (own process), when music exists */
     player_cmd("pause");                     /* an already running player may still be playing */
 
@@ -4751,12 +4765,10 @@ int main(void) {
     for (;;) {
         if (pid < 0) {
             pid = wait_game();
-            load_config(ng);                 /* the game just started: read vi-radio.txt again (edited while we waited) */
-            radio_only_config(ng);
-            for (int i = 0; i < ng; i++) lg("now %s=%d", GROUPS[i].name, g_on[i]);
+            load_config();                   /* the game just started: read vi-radio.txt again (edited while we waited) */
             player_restart();                /* rescan: music added / USB plugged in while we waited */
         }
-        uint64_t base = patch_game(pid, ng);
+        uint64_t base = patch_game(pid);
         game_loop(pid, base);
         pid = -1;
     }

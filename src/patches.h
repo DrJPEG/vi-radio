@@ -15,6 +15,5 @@ static const struct pline gCRG[] = {
   {0x1b482b0, 7, "554889e5415653", "e9bb9ed30c9090"},
 };
 
-static const struct pgroup GROUPS[] = {
-  {"Custom radio", 0, 2, gCRG},
-};
+/* J: the GROUPS table and the "Custom radio" on/off toggle are gone. The one radio patch set (gCRG)
+   below is applied unconditionally (viradio.c g_radio); struct pgroup stays for that single group. */

@@ -52,9 +52,27 @@ WAV** files in `/data/vi-radio/music/` (the legacy `/data/vi-patch/radio/` path 
 2. Put your music in place (see **Custom Radio** above).
 3. Start the game, get in a car, open the radio wheel and pick **Custom**.
 
-- Config: `/data/vi-radio/vi-radio.txt` - `mode=car|always`, `shuffle=`, `volume=`, `loudness=`.
+- Config: `/data/vi-radio/vi-radio.txt` - see **Settings** below.
 - Log: `/data/vi-radio/radio.log`.
 - Covers: the payload converts `<playlist>/cover.png` into `/data/vi-radio/covers/<n>.rgba`.
+
+## Settings
+
+All settings live in **ONE** file: `/data/vi-radio/vi-radio.txt`. The payload writes it on first
+run; edit it over FTP, and it is re-read every time the game starts.
+
+| Option | Default | Description |
+|---|---|---|
+| `mode=car\|always` | `car` | `car`: only in vehicles (pauses on foot); `always`: everywhere. |
+| `shuffle=1` | `1` | Shuffle the track order. |
+| `volume=100` | `100` | Playback volume, 0-100. |
+| `autostart=0` | `0` | `1`: play on game start; `0`: wait for Radio → On. |
+| `loudness=-12` | `-12` | LUFS levelling target. |
+| `tags=1` | `1` | `1`: read ID3/FLAC tags for the on-screen label; `0`: use file names. |
+| `live_label=2` | `2` | `0` off; `1` neighbour hop; `2` same-station refresh. |
+| `playlist_button=0` | `0` | `0`: **Square = previous playlist, Circle = next playlist**; `1`: **L3 = previous, R3 = next**. |
+
+Music stays in `/data/vi-radio/music/` (unchanged).
 
 ## Compatibility
 
