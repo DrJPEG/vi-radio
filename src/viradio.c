@@ -2461,7 +2461,8 @@ static int own_ensure(pid_t pid, uint64_t base) {
     static uint8_t page[0x4000];
     memset(page, 0, sizeof page);
     int wr = 0;
-    for (uint64_t o = 0; o < OWN_SZ; o += sizeof page) wr |= phys_rw(blk + o, page, sizeof page, 1);
+    /* our block is not game memory: a kernel copy faults the pages in, phys_rw cannot; LEE #240 (phys_rw for game pixel writes) does not apply here */
+    for (uint64_t o = 0; o < OWN_SZ; o += sizeof page) wr |= kernel_proc_copyin(pid, page, (intptr_t)(blk + o), sizeof page);
     uint32_t chk = 1;
     int pr = phys_rw(blk + OWN_SZ - 4, &chk, 4, 0);
     blg("Own block: %llx..%llx (RVA %x), touch %d, phys_rw %d", (unsigned long long)blk,
