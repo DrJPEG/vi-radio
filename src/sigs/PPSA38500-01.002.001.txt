@@ -30,7 +30,7 @@ gate=3/4
 
 [facts]
 # --- wave player / audio ---------------------------------------------------
-# docs/RE-CROSSVALIDATION.md:5,7,8; src/vipatch.c:1795-1805 (RI_VT, RI_GENF, RI_CAVE).
+# docs/RE-CROSSVALIDATION.md:5,7,8; src/viradio.c:1795-1805 (RI_VT, RI_GENF, RI_CAVE).
 wave_player_vtable=0xA395598
 wave_player_generate=0x6049F0
 audio_engine=0xE7BB860
@@ -89,10 +89,10 @@ next_station_site=0xE4416B
 
 [checks]
 # Every expected value is a 01.002.001 original (or this payload's replacement) taken
-# from src/patches.h gCRG at the cited line, or from the vtable contract in vipatch.c.
+# from src/patches.h gCRG at the cited line, or from the vtable contract in viradio.c.
 #
 # slot 0 of the wave player vtable = GenerateFrame, or our cave after inject.
-# src/vipatch.c:1795-1805, 1930 (accepts RI_GENF or RI_CAVE); RI_CAVE = 0xE882800.
+# src/viradio.c:1795-1805, 1930 (accepts RI_GENF or RI_CAVE); RI_CAVE = 0xE882800.
 # NOTE: this slot is an R_X86_64_RELATIVE target in the eboot, so a file read may
 # return 0 (filled to base+0x6049F0 at load); 0 is accepted only for the file dry-run.
 checkq.rel.0xA395598 = 0x6049F0|0xE882800|0x0
@@ -100,7 +100,7 @@ checkq.rel.0xA395598 = 0x6049F0|0xE882800|0x0
 # src/patches.h:329 original "554889e5415653", replacement "e9bb9ed30c9090".
 check8.0x1B482B0 = 554889e5415653|e9bb9ed30c9090
 # icon image site: mov rsi,[rcx]; test rsi,rsi; je +0x28.
-# src/vipatch.c:2612-2613 (IP_SITE_ORIG / IP_SITE_NEW).
+# src/viradio.c:2612-2613 (IP_SITE_ORIG / IP_SITE_NEW).
 check8.0x2402FB0 = 488b314885f67428|e94bfd470c909090
 # retune gate: mov r12,[rbp-0x10b8] -> jump to our own-block cave.
 # src/patches.h:321.

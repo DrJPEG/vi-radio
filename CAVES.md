@@ -59,7 +59,7 @@ The three free areas in the eboot are:
 | `0xE806400` | `0xE807EF0` | Unlock hidden settings | O6/NG: g_names tab/text/code (0x9ECA040..0x9ECBB30) moved out of NG's Settings-menu writes |
 | `0xE807F00` | `0xE8085E8` | Unlock hidden settings | O6/NG: g_names row records (0xE7C7500..) moved out of ps5-fg-ng's alloc_shared |
 | `0xE808600` | `0xE808610` | Unlock hidden settings | O6/NG: VI-Radio requests (0xE7C7F20..) moved out of ps5-fg-ng's alloc_shared |
-| `0xE808700` | `0xE808710` | Unlock hidden settings | runtime names-chain thunk (vipatch.c RI_NAMES_THUNK): replays the prologue or chains to the site's previous owner |
+| `0xE808700` | `0xE808710` | Unlock hidden settings | runtime names-chain thunk (viradio.c RI_NAMES_THUNK): replays the prologue or chains to the site's previous owner |
 
 ## eboot `.text` padding `0x8F692DC..0x8F6C000`
 

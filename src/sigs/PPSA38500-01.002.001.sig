@@ -55,7 +55,7 @@
 @text_map.mask 0xe76b370 -
 
 # --- icons -----------------------------------------------------------------
-# src/vipatch.c:2661: mov rsi,[rcx]; test rsi,rsi; je +0x28.
+# src/viradio.c:2661: mov rsi,[rcx]; test rsi,rsi; je +0x28.
 @icon_site 0x2402fb0 48 8b 31 48 85 f6 74 28 c5 f9 28 45 a0 49 8b 7d check=u64
 @icon_index.buckets 0xe379c10 -
 @icon_index.counts 0xe377c00 -

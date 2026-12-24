@@ -31,7 +31,7 @@ bss    | 0xE7C7D28 | 0xE7C7D2C   | Custom radio           |          | radio vol
 # freed by O6/NG: VI-Radio requests moved to the own block (0xE888600..)
 #
 # g_names group (Unlock hidden settings) dropped in M2.2: reservations 0xE884400..0xE888710 removed
-own    | 0xE880000 | 0xE880010   | Block mapper           |          | block base (vipatch.c OWN_RVA / block_mapper.h BM_BASE_0); after the P2 strip 0xE880000..0xE882000 is free except this base row and the cover worker probe row at 0xE880010..0xE880210 (row above)
+own    | 0xE880000 | 0xE880010   | Block mapper           |          | block base (viradio.c OWN_RVA / block_mapper.h BM_BASE_0); after the P2 strip 0xE880000..0xE882000 is free except this base row and the cover worker probe row at 0xE880010..0xE880210 (row above)
 own    | 0xE882170 | 0xE8821A0   | Custom radio           |          | song-line notrack cave 33 B (1.9.1: 0x8F6B570); the gate/quiet/randpick wheel-workaround caves (0xE882000..0xE882120) were removed in P3-A
 own    | 0xE882300 | 0xE8823C0   | Custom radio           |          | stale/retained reservation: one-shot name capture removed in M2.2; small space kept reserved for Custom radio; no code writes here (was CAP_CAVE 179 B, 1.9.1: 0x8F6B600)
 own    | 0xE882400 | 0xE882440   | Custom radio           |          | "no song line" cave RI_BLANK v2 37 B + hop station ptr RI_BLANK_HOP 0xE882438 (1.9.1: 0x8F6AFE0)
@@ -41,4 +41,4 @@ own    | 0xE882C00 | 0xE882C80   | Custom radio           |          | station b
 own    | 0xE882C80 | 0xE882CA0   | Custom radio           |          | radio inject RIOW (ri.c v2 struct RO): which wave player of Custom has the music, 24 B
 own    | 0xE882D00 | 0xE882F40   | Custom radio           |          | iconpick v2 (runs/iconhold): code 0x73 B, data +0x80, 16 entries {grc, img, uitex} at +0xC0
 own    | 0xE884000 | 0xE884380   | Custom radio           |          | O13 live game state (was game bss): song text 0xC0, label A 0x80, RS 0x50, icon 0x28, blank 8, label B 0x80, name capture 0x80 at +0x300
-# hook site, not a row: game code at 0x2402FB0 (8 B, IP_SITE in vipatch.c) is jmp'd to 0xE882D00 by iconpick v3 (per-playlist covers); it lies outside all three zones above, so check_caves.py never checks it
+# hook site, not a row: game code at 0x2402FB0 (8 B, IP_SITE in viradio.c) is jmp'd to 0xE882D00 by iconpick v3 (per-playlist covers); it lies outside all three zones above, so check_caves.py never checks it

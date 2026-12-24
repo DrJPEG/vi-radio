@@ -6,7 +6,7 @@
 ; counted at RI_STAY_CNT 0xE882538. Every other station gets the original answer.
 ; Regenerate with:
 ;   D:\OpenCode\cache\nasm\nasm-2.16.03\nasm.exe -f bin -o <tmp>\ri_stay.bin "D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\asm\ri_stay.asm"
-; Result: 50 bytes = RI_STAY_CODE in src\vipatch.c
+; Result: 50 bytes = RI_STAY_CODE in src\viradio.c
 BITS 64
 %define CAVE 0xE882500
 %define BLANK_ST 0xE8841B8

@@ -5,7 +5,7 @@ The payload's own RWX block was relocated RVA 0xE800000 -> 0xE880000 (delta +0x8
 verify_jumps.py only inspects src/patches.h. This companion covers EVERY other place a
 reference into (or across) the own block can be hard-coded:
 
-  * byte arrays in src/vipatch.c   (RI_BLANK_CODE, RI_BLANK_JMP, IC_NAMES_JMP, IP_SITE_NEW)
+  * byte arrays in src/viradio.c   (RI_BLANK_CODE, RI_BLANK_JMP, IC_NAMES_JMP, IP_SITE_NEW)
   * generated hex blobs             (src/ri_cave.h, src/iconpick2.h, src/ri_iconhook.h)
   * relocation tables               (src/textfix.h fixup targets)
   * the own-block bootstrap         (src/own_bootstrap.c / .h)
@@ -79,7 +79,7 @@ def read_c_array(path, name):
     return bytes(int(x, 16) & 0xFF for x in re.findall(r"0x[0-9a-fA-F]+", m.group(1)))
 
 
-VIPATCH = os.path.join(HERE, "vipatch.c")
+VIPATCH = os.path.join(HERE, "viradio.c")
 
 BLOBS = [
     # generated hex blobs
@@ -93,12 +93,12 @@ BLOBS = [
     ("cover_worker_cave.h CW_CAVE_HEX", 0xE880030, "block",
      read_hex(os.path.join(HERE, "cover_worker_cave.h"), r'CW_CAVE_HEX\[\] = "([0-9a-f]+)"'),
      set()),
-    # vipatch.c inline arrays
-    ("vipatch.c RI_BLANK_CODE", 0xE882400, "block",
+    # viradio.c inline arrays
+    ("viradio.c RI_BLANK_CODE", 0xE882400, "block",
      read_c_array(VIPATCH, "RI_BLANK_CODE"), set()),
-    ("vipatch.c RI_BLANK_JMP", 0x1B482B0, "game",
+    ("viradio.c RI_BLANK_JMP", 0x1B482B0, "game",
      read_c_array(VIPATCH, "RI_BLANK_JMP"), set()),
-    ("vipatch.c IP_SITE_NEW", 0x2402FB0, "game",
+    ("viradio.c IP_SITE_NEW", 0x2402FB0, "game",
      read_c_array(VIPATCH, "IP_SITE_NEW"), set()),
     # own-block bootstrap (self-relative; base irrelevant, scan absolutes)
     ("own_bootstrap.c BM_BOOTSTRAP", None, "data",
@@ -223,12 +223,12 @@ def scan_reference_invariant(errors):
 
 # ----------------------------------------------------------------------------- sig table
 def _expected_replacements():
-    """rva -> new-hex for every patch blob (patches.h) plus IP_SITE_NEW (vipatch.c)."""
+    """rva -> new-hex for every patch blob (patches.h) plus IP_SITE_NEW (viradio.c)."""
     m = {}
     txt = open(os.path.join(HERE, "patches.h"), encoding="utf-8").read()
     for a, new_ in re.findall(r'\{\s*(0x[0-9a-fA-F]+)\s*,\s*\d+\s*,\s*"[0-9a-fA-F]*"\s*,\s*"([0-9a-fA-F]+)"\s*\}', txt):
         m[int(a, 16)] = new_.lower()
-    vp = open(os.path.join(HERE, "vipatch.c"), encoding="latin-1").read()
+    vp = open(os.path.join(HERE, "viradio.c"), encoding="latin-1").read()
     mm = re.search(r"IP_SITE_NEW\[8\]\s*=\s*\{([^}]*)\}", vp)
     if mm:
         m[0x2402FB0] = "".join("%02x" % int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", mm.group(1)))

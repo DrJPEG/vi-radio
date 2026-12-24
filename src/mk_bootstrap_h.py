@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mk_bootstrap_h.py - generate src/own_bootstrap.h as a byte blob (no NASM needed).
    The bootstrap is hand-encoded x86-64 machine code, <= 256 B, 0x100-clean.
-   Verifies size and that vipatch.c byte-safe check (176 `?`, 0 bytes > 127) still passes.
+   Verifies size and that viradio.c byte-safe check (176 `?`, 0 bytes > 127) still passes.
 """
 import os
 import sys
@@ -207,7 +207,7 @@ def verify(blob):
         return False
     print(f"Bootstrap size: {len(blob)} bytes")
     # Check 0x100-clean: no byte > 127 in the first 256? Actually the requirement is
-    # that vipatch.c has 176 `?` and 0 bytes > 127. The bootstrap is separate.
+    # that viradio.c has 176 `?` and 0 bytes > 127. The bootstrap is separate.
     # But the bootstrap itself should be clean ASCII if possible.
     high_bytes = sum(1 for b in blob if b > 127)
     print(f"Bootstrap bytes > 127: {high_bytes}")

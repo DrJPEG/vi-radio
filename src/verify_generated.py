@@ -30,12 +30,12 @@ def die(msg):
     sys.exit(1)
 
 def read_ri_use_iconhook():
-    """Parse RI_USE_ICONHOOK from vipatch.c.
+    """Parse RI_USE_ICONHOOK from viradio.c.
 
     Returns 0 or 1 when the macro is present. The macro is absent in the current tree:
     the legacy icon hook was retired in P3-B item 6 and replaced by the self-driven cover
     worker, so there is no generation path to guard. Absence is treated as 0 (retired)."""
-    vipatch_path = os.path.join(HERE, "vipatch.c")
+    vipatch_path = os.path.join(HERE, "viradio.c")
     with open(vipatch_path, encoding="utf-8") as f:
         txt = f.read()
     m = re.search(r'#define\s+RI_USE_ICONHOOK\s+([01])\b', txt)

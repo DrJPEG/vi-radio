@@ -2,7 +2,7 @@ $env:PS5_PAYLOAD_SDK = 'D:\OpenCode\cache\opencode\ps5-payload-sdk'
 $env:PATH = 'C:\Users\Carson\.local\share\retcomm\toolchains\cmake-clang-v1\latest\bin;C:\Program Files\LLVM\bin;' + $env:PATH
 
 $rootDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path   # repo root; works from any checkout/worktree
-$src = Join-Path $rootDir 'src\vipatch.c'
+$src = Join-Path $rootDir 'src\viradio.c'
 $obj = Join-Path $rootDir 'vi-radio.o'
 
 # Read VI_RADIO_VERSION from version.h
@@ -116,7 +116,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $py (Join-Path $srcDir 'check_caves.py')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-# Whole-payload own-block reference check: vipatch.c arrays, generated headers
+# Whole-payload own-block reference check: viradio.c arrays, generated headers
 # (ri_cave.h / iconpick2.h / cover_worker_cave.h), asm, radioinject *.ld,
 # bootstrap and any literal old-block address (catches the RI_BLANK_JMP class).
 & $py (Join-Path $srcDir 'verify_payload_refs.py')

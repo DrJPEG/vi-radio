@@ -256,7 +256,7 @@ int bm_map_at(struct BlockSpec *spec, uint64_t blk, uint64_t *out_blk) {
 
 /* Main mapping function: try each slot, find a free bootstrap window, execute bootstrap. */
 int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
-    /* Wave player vtable address (RI_VT from vipatch.c) - slot 0 entry point. */
+    /* Wave player vtable address (RI_VT from viradio.c) - slot 0 entry point. */
     const uint64_t vt_rva = 0xA395598u;
     uint64_t vt_abs = 0;
     uint64_t old_entry = 0;
