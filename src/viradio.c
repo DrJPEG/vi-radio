@@ -2746,10 +2746,6 @@ static void rc_tick(void) {
    Polled every 50 ms by game_loop while playing; acts on the press edge. Read only. */
 #define PAD0_HELD 0xE063660u
 static uint32_t g_pad_last;
-/* J6 pad probe: raw CPad held word at PAD0_HELD; gated on /data/vi-radio/j6-pad.txt
-   (inert unless the marker exists). g_j6_last / g_j6_seen hold the previous logged value. */
-static uint32_t g_j6_last = 0;
-static int g_j6_seen = 0;
 /* R2 / L2 with the radio wheel open on Custom = next / previous song (the wheel's own L1 / R1 change station). From
    lowbit's viradio (PR #122, live-checked there): pad held R2 0x2, L2 0x1. Radio wheel open (issue #139, by lowbit, PR #174:
    the weapon wheel and slow-motion abilities set the same slow time bit 0x04 of 0xADB71AC, so R2 / L2 / L3 acted there
@@ -4677,14 +4673,6 @@ static void game_loop(pid_t pid, uint64_t base) {
             usleep((useconds_t)(wait < 50 ? wait : 50) * 1000);
             if (proc_cr3(g_pid) != g_cr3) { alive = 0; break; }   /* game gone: never walk its freed page tables */
             rc_pad();
-    if (access(DIR_ "/j6-pad.txt", F_OK) == 0) {
-        uint32_t h = 0;
-        if (!rc_rd(g_base + PAD0_HELD, &h, 4)) {
-            if (g_j6_seen && h != g_j6_last)
-                lg("J6PAD bits=0x%08x chg=0x%08x open=%d", h, h ^ g_j6_last, wheel_on_custom());
-            g_j6_last = h; g_j6_seen = 1;
-        }
-    }
             ic_follow();
             if (g_game && g_rc_state == 2 && g_ri == 1) ri_label();   /* new song text within 50 ms (was 250 ms) */
             lv_tick();

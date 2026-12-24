@@ -14,3 +14,5 @@ _sigwork/
 .opencode/
 src/radio/third_party/third_party/
 *.tmp
+*.exe
+*.pdb
