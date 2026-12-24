@@ -12,57 +12,67 @@
 
 ---
 
-VI-Radio is a standalone payload that adds a **Custom** station to the game's radio wheel and plays
-**your own music** through the game's own wave player (inject mode). It is based on
-[VI-Patch](https://github.com/ZiZc3/VI-Patch)'s radio implementation, runs on its own (the stock
-VI-Patch is **not** needed), and is built to coexist with other popular mods.
+VI-Radio is a standalone payload **optimized to be as lean as possible** - a minimal payload that
+does only the radio path - and **built specifically to coexist with other mods**. It prioritizes the
+game's **own (diegetic, in-game) radio** above everything else: you add a **Custom** station to the
+radio wheel and **your own music** plays *through the game's own wave player*, not overlaid on top.
+It is derived from [VI-Patch](https://github.com/ZiZc3/VI-Patch)'s radio implementation and runs on
+its own (the stock VI-Patch is **not** needed).
 
 ---
 
 ## Custom Radio
 
-A new **Custom** station in the radio wheel that plays **your own music**. Put **MP3, FLAC, OGG or
-WAV** files in `/data/vi-radio/music/` (the legacy `/data/vi-patch/radio/` path and a `radio` or
-`music` folder on a USB drive are scanned too). In a car, open the radio wheel and pick **Custom**.
-
-- **Folders (playlists):** make folders inside `music`, one per playlist (up to 16). Each one shows
-  its own name and picture in the wheel - put a `cover.png` or `cover.jpg` in the folder (see
-  **Music, Paths & Custom Cover Art**).
-- **Controls:** see **Controls** below for the exact wheel and skip bindings.
-- **Live label:** the wheel shows `playlist / song / artist` and refreshes on the fly, without
-  reopening the wheel.
-- **Works without hidden settings:** the station name, playlist names and covers do not need the
-  hidden settings unlocked.
+In a car, open the radio wheel and pick **Custom** - a new station that plays **your own music**
+through the game's own radio. Drop your **MP3, FLAC, OGG or WAV** files into `/data/vi-radio/music/`
+and each folder becomes a playlist: **the folder is the playlist**, and the wheel shows its name and
+picture as you scroll. Nothing hidden is needed - the station, its playlist names and its covers all
+appear on the stock wheel.
 
 > [!TIP]
-> Custom is the game's hidden station, unlocked onto the wheel (index 39), so it behaves like any
-> other station: it keeps playing in the background and is where you left it when you come back.
+> Custom is the game's hidden station — **Thrillbilly Mud Club Radio** (`0xFD094486`) — unlocked
+> onto the wheel (index 39), so it behaves like any other station: it keeps playing in the background
+> and is where you left it when you come back. Its wheel icon borrows The Vault's slot.
 
 ## Features
 
 - **Music through the game's own radio** - the wave player's slot 0 is driven from a ring in game
   memory; one player only, so the audio never doubles.
-- **Stereo + 44.1 kHz resampler** - a Kaiser-window resampler (no aliasing / treble loss); the
-  hidden station's mono effect is cleared.
+- **Stereo output + 44.1 kHz Kaiser resampler** - stereo out (the hidden station's mono effect is
+  cleared) via a Kaiser-window resampler, so no aliasing or treble loss.
 - **Loudness levelling** - BS.1770, -12 LUFS target (`loudness=` in the config) plus a limiter.
-- **Per-playlist 128x128 covers** - your own `cover.png` / `cover.jpg`, or a stock cover (details
-  under **Music, Paths & Custom Cover Art**).
-- **Survives save loads and rest mode**; the last playlist is restored on the next start.
+- **Multiple playlists from folders** - up to 16, each folder its own playlist (see **Music, Paths &
+  Custom Cover Art**).
+- **Per-playlist covers + hue-rotated stock covers** - your own `cover.png` / `cover.jpg`, or a
+  built-in stock cover with a per-playlist hue rotation.
+- **Live cover switching while the wheel is open** - the cover updates live as you switch playlists,
+  with no need to reopen the wheel. We believe VI-Radio is the only repo with this.
+- **Live label** - the wheel's `playlist / song / artist` line refreshes on the fly, without
+  reopening the wheel.
+- **Multiple formats** - MP3 / FLAC / OGG / WAV.
+- **Survives save loads and rest mode** - the last playlist is restored on the next start.
 
 ## Controls
 
-The wheel must be **open on Custom**. Playlist switching depends on the `playlist_button` setting
-(see **Settings**):
+Every pad input VI-Radio handles goes through `rc_pad()`; there is no other binding. The playlist
+switches and L2 / R2 need the wheel **open on Custom**; the L3 + D-pad skip only works with the wheel
+**closed** (not open on Custom).
 
-| `playlist_button` | Previous playlist | Next playlist |
+**Wheel open on Custom**
+
+| Playlist switch | Previous playlist | Next playlist |
 |---|---|---|
-| `0` (default) | **Square** | **Circle** |
-| `1` | **L3** | **R3** |
+| **DEFAULT** (`playlist_button=0`) | **Square** | **Circle** |
+| `playlist_button=1` | **L3** | **R3** |
 
-- **Song skip:** **L2** = previous song, **R2** = next song - while the wheel is open on Custom.
-- **Wheel closed:** **L3 + D-pad Left** = previous song, **L3 + D-pad Right** = next song. This skip
-  is intentionally **off while the wheel is open** (the wheel is held with D-pad Left, so
-  L3 + Left would otherwise read as "previous song"); use L2/R2 there instead.
+- **Song skip:** **L2** = previous song, **R2** = next song.
+
+**Wheel closed** (not open on Custom)
+
+- **L3 + D-pad Left** = previous song; **L3 + D-pad Right** = next song.
+
+The L3 + D-pad skip is intentionally **off while the wheel is open** (the wheel is held with D-pad
+Left, so L3 + Left would otherwise read as "previous song"); use L2 / R2 there instead.
 
 ## Music, Paths & Custom Cover Art
 
@@ -100,47 +110,33 @@ run; edit it over FTP, and it is re-read every time the game starts.
 | `autostart=0` | `0` | `1`: play on game start; `0`: wait for Radio → On. |
 | `loudness=-12` | `-12` | LUFS levelling target. |
 | `tags=1` | `1` | `1`: read ID3/FLAC tags for the on-screen label; `0`: use file names. |
-| `live_label=2` | `2` | `0` off; `1` neighbour hop; `2` same-station refresh. |
+| `live_label=2` | `2` | **experimental**. `0`: off; `1`: neighbour hop (re-reads via a neighbouring station - unclear, may flicker); `2`: same-station refresh (rebuilds the label on the current station). |
 | `playlist_button=0` | `0` | `0`: **Square = previous playlist, Circle = next playlist**; `1`: **L3 = previous, R3 = next**. |
-
-Music stays in `/data/vi-radio/music/` (unchanged).
 
 ## Compatibility
 
-Tested on console, 2026-12-22/23, on the current VI-Radio tree. `PASS` = the pair loaded and ran with
-no crash or degradation attributable to VI-Radio; `expected-equivalent` = we could not arm on console
-but the lineage is established; `UNTESTED` = binaries unavailable.
+Works alongside these mods, each with the quirk we saw (tested on console, 2026-12-22/23):
 
-| cell | Mod / config | Result | Log folder (`_Sources/_logs/`) |
-|---|---|---|---|
-| 1 | VI-Radio standalone (own block @ `0xEC80000`, sig 8/8) | PASS | 12-22-935pm |
-| 2 | ps5-fg-ng 1.0 (FGNG) | PASS (user soak, hours; load order irrelevant - payloads hold a fixed Active-Processes order and all wait for game start) | - |
-| 3 | stock VI-Patch 1.9.5, `Custom radio=0` / `Unlock=0` | PASS | 12-22-944pm |
-| 3b | stock VI-Patch, `Custom radio=0` / `Unlock=1` (O12) | PASS - station survives | 12-22-950pm |
-| 3c | stock VI-Patch, `Custom radio=1` (dual-active) | PASS - VI-Patch skips its own Custom radio ("own memory block there, state 2"); one player | 12-22-954pm |
-| 3d | stock VI-Patch + Gyro Aim | PASS - old `0x8412402` conflict gone; both apply into their own blocks | 12-22-958pm |
-| 4 | ps5-mvfg v0.10 (hadobedo test build 32) | PASS | 12-22-1004pm |
-| 5 | ps5-mvfg v0.9 | expected-equivalent (could not arm on console; FGNG lineage = "ps5-mvfg up to tag v0.9") | - |
-| 6 | ViceTuner v2.4.1 (HSgod) | PASS (caves at `libc.prx` tail `0x80115cd0` + eboot `0x8f6b400`, clear of us) | 12-22-1019pm |
-| 7 | ViceFX v1.0.0 (windystrife) | PASS (shared struct @ `0xebc7000`, clear of `0xEC80000`) | 12-22-1026pm |
-| 8 | Leonida EE v1.2.0, `Custom radio=0` | PASS | 12-22-1047pm |
-| 9 | LPZ Framegen v2.0 (Lilpez) | PASS - note: sig checks 7/8 (non-gate check at `0xA395598` read `0xFFFFFFFFFFC00000` want `0x6049F0`, transient; inject still applied) | 12-22-1056pm |
-| 10 | Leonida EE v1.2.0, `Custom radio=1` (+ `Gyro Aim=1`) | PASS - mutual exclusion resolves gracefully: LEE skips its own Custom radio ("state 2"); VI-Radio owns the wave-player slot; no double-audio | 12-22-1051pm |
-| - | FruityMusic + VI-Radio | UNTESTED (binaries unavailable) | - |
+- **ps5-fg-ng** - fine; only a rare SIGBUS / `copyin` crash while using the radio wheel with fg-ng
+  resident (see **Known issues & fixes**).
+- **ps5-mvfg** - fine (v0.10); v0.9 is expected-equivalent via the FGNG lineage.
+- **stock VI-Patch 1.9.5** - fine with `Custom radio=0` and `=1`; VI-Patch skips its own Custom radio
+  when both are active (one player, no double audio), and the station survives `Unlock=1`.
+- **Leonida Enhanced Edition** - fine with `Custom radio=0` and `=1`; LEE's own Custom radio is
+  skipped gracefully, and VI-Radio owns the wave-player slot.
+- **ViceTuner** - fine.
+- **ViceFX** - fine.
+- **LPZ Framegen** - fine (a transient 7/8 signature check, inject still applied).
+- **FruityMusic** - **untested** (binaries unavailable).
 
-**R3 vs Freecam quirk.** With `playlist_button=1`, **R3 = next playlist**. Leonida Enhanced Edition
-and stock VI-Patch bind **Freecam to R3 + D-pad Left** (LEE binds all four R3 + D-pad combos). Because
-the wheel is held open with D-pad Left, **R3-while-open lands on R3 + Left = Freecam, so the
-next-playlist switch never fires under LEE / VI-Patch**. **L3 = previous playlist is unaffected and
-works.** VI-Radio ships no Freecam itself, so the standalone and default-`playlist_button` cases are
-fine. Reliably detecting another mod's Freecam is not feasible, so this is a documented known
-compatibility quirk.
+**R3 + D-pad Left = Freecam quirk.** With `playlist_button=1`, **R3 = next playlist**. Leonida
+Enhanced Edition and stock VI-Patch bind **Freecam to R3 + D-pad Left**. Because the wheel is held
+open with D-pad Left, **R3-while-open lands on R3 + Left = Freecam, so the next-playlist switch never
+fires under LEE / VI-Patch**; **L3 = previous playlist is unaffected and works**. The default
+`playlist_button` and the standalone case are fine.
 
-**Do not mix with:** stock VI-Patch with `Custom radio=1` or `Gyro aim=1`, or the PS Patch System
-XML "Gyro aim" entry.
-
-`CAVES.md` lists the exact eboot / own-block / bss byte ranges this payload reserves, so other
-payload and XML authors can coexist.
+`CAVES.md` lists the exact eboot / own-block / bss byte ranges VI-Radio reserves, so other payload
+and XML authors can coexist.
 
 ## Known issues & fixes
 
