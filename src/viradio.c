@@ -2394,6 +2394,28 @@ static int64_t now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/* The game stopped (SIGSTOP) right now? fg-ng halts the game briefly during its startup probe;
+   writing game memory while it is stopped corrupts it. kinfo_proc.ki_stat == 4 is SSTOP.
+   Light cache: re-query at most once per ~5 ms. Fail-open: on query error or an unexpected pid,
+   return 0 so writes are never blocked by a sysctl failure. */
+static int game_stopped(void) {
+    static int64_t g_stopped_next_t = 0;
+    static int g_stopped_cached = 0;
+    int64_t now = now_ms();
+    if (now < g_stopped_next_t) return g_stopped_cached;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)g_pid};
+    size_t len = 0;
+    struct kinfo_proc ki;
+    if (sysctl(mib, 4, &ki, &len, NULL, 0) || len < sizeof ki || ki.ki_pid != g_pid) {
+        g_stopped_next_t = now + 5;   /* retry soon on error/unexpected pid */
+        g_stopped_cached = 0;
+        return 0;                     /* fail-open: do not block writes on a query error */
+    }
+    g_stopped_next_t = now + 5;
+    g_stopped_cached = ki.ki_stat == 4;
+    return g_stopped_cached;
+}
+
 /* ------------------------------------------------------------ own memory block (src/caves.map zone "own")
    The eboot caves are full, so mods that only the payload installs live in a block mapped into the game right after
    the eboot image: RVA 0xE880000 (nothing is mapped from 0xE7C8000 to 0x10000000), in rel32 reach of every hook site,
@@ -2828,6 +2850,11 @@ static char g_fic_name[FIC_MAX][64];
  */
 static void m3_repaint(int new_k) {
     if (g_m3_aborted) return;
+    if (game_stopped()) {   /* fg-ng briefly SIGSTOPs the game at startup: skip the write, retry next tick */
+        static int64_t t_stopped;
+        if (now_ms() - t_stopped >= 5000) { t_stopped = now_ms(); lg("P5M3 pause: game stopped (SIGSTOP): repaint deferred"); }
+        return;
+    }
     if (g_m3_count >= 30) return;
     if (g_show_k < 0) return;  /* no displayed texture mapped yet */
 
@@ -2965,6 +2992,11 @@ static void m3_repaint(int new_k) {
  * fast reopen), so the flip-back is never visible. */
 static void m3_restore(const int k) {
     if (g_m3_aborted) return;
+    if (game_stopped()) {   /* fg-ng briefly SIGSTOPs the game at startup: skip the write, retry next tick */
+        static int64_t t_stopped;
+        if (now_ms() - t_stopped >= 5000) { t_stopped = now_ms(); lg("P5M3 pause: game stopped (SIGSTOP): restore deferred"); }
+        return;
+    }
 
     int npics = ip_npics();
     if (k < 0 || k >= npics || !g_fic_tex[k]) return;
@@ -3517,6 +3549,7 @@ static uint64_t ri_find_name_object(void) {
 }
 
 static void ri_label(void) {
+    if (game_stopped()) return;   /* game is SIGSTOPped: skip the label write, retry next tick */
     /* Find the station name text object via text_store (replaces capture cave). */
     uint64_t obj = ri_find_name_object();
     if (!obj) return;   /* fail-safe: object not found or vtable guard failed, name stays original */
@@ -3982,6 +4015,7 @@ static void ri_icon(void) {
         g_ic_prev = g_ic;
     }
     if (g_ic < 0 || !g_ri_iconkey) return;
+    if (game_stopped()) return;   /* game is SIGSTOPped: pause the cover-worker state machine (cw_write_request_block), clean resume next tick */
 
     /* Self-driven cover worker path (P3-B step 5.2b): no 0x1F6B340 write, no 0x8F6AE70 blob.
      * State machine:
@@ -4119,6 +4153,7 @@ static void ip_fill_single(void) {          /* texture from an earlier payload i
 }
 static int ip_npics(void) { return g_fic_i < 1 ? 1 : g_fic_i > FIC_MAX ? FIC_MAX : g_fic_i; }   /* pictures made so far; 1 when there is only one (or none yet) */
 static void ip_publish(void) {              /* ONE 8-byte store: the cave sees the old entry or the new one, never a mix */
+    if (game_stopped()) return;   /* game is SIGSTOPped: skip the publish, retry next tick */
     int k = g_fold < ip_npics() && g_fic_tex[g_fold] ? g_fold : 0;
     if (!g_fic_tex[k]) {                    /* no picture built (the icon hook stepped aside: the site is another mod's):
                                                hand the game nothing (its own icon) rather than a zeroed entry (the cave would fault) */
@@ -4184,6 +4219,7 @@ static void ip_rebuild(void) {
 static void ip_tick(void) {                 /* every 250 ms (ri_tick) */
     static int64_t t_log;
     if (g_ip < 0 || !g_ri_iconkey) return;
+    if (game_stopped()) return;   /* game is SIGSTOPped: pause the icon state machine, clean resume next tick */
     if (g_ip == 0) { fic_load(); int r = ip_install(); if (r == -2) g_ip = -1; else if (!r) g_ip = 1; return; }
     if (g_ip == 1) {
         if (g_ic != 2 || !g_ic_tex) return;
