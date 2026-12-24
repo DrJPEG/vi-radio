@@ -2607,6 +2607,12 @@ static int music_present(void) {
     for (int u = 0; u < 8; u++) { char p[32]; snprintf(p, sizeof p, "/mnt/usb%d/music", u); if (dir_has_music(p)) return 1; }
     return 0;
 }
+static int g_no_music_toast;                  /* once per boot: the short no-music toast (guard) */
+static void no_music_notice(void) {           /* short on-screen notice, only once GTA has started (rc_tick), never at payload load; the long lg stays at each site */
+    if (g_no_music_toast) return;
+    g_no_music_toast = 1;
+    notify("no music found - add tracks to /data/vi-radio/music or USB:/radio");
+}
 static uint32_t fnv32(const unsigned char *b, unsigned n) { uint32_t h = 2166136261u; for (unsigned i = 0; i < n; i++) { h ^= b[i]; h *= 16777619u; } return h; }
 static int to_loader(const unsigned char *b, unsigned n, const char *what) {
     int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -2698,8 +2704,8 @@ static void radvol_tick(void) {
     g_rv_last = (int)v; radvol_save(v); radio_txt_volume((int)v * 10);
     char c[16]; snprintf(c, sizeof c, "vol %u", v * 10);
     int run = player_running();
-    if (run) player_cmd(c);                   /* the player shows its own "volume N" notification */
-    else notify("Radio volume %u%%", v * 10);
+    if (run) player_cmd(c);                   /* the player only logs this (no on-screen notification) */
+    else notify("volume %u%%", v * 10);
     lg("Radio Volume row: set %u (%u %%)%s", v, v * 10, run ? ", sent to the player" : ", player not running (radio.txt only)");
 }
 static int rc_rd(uint64_t a, void *v, size_t n) { return kernel_proc_copyout(g_pid, (intptr_t)a, v, n); }
@@ -2729,7 +2735,7 @@ static void rc_tick(void) {
         /* inject mode: a game where Custom (the hidden station) is already unlocked has 23 wheel stations */
         if (!obj || count != 141 || (wheel != 22 && !(wheel == 23 && ri_wanted())) || !ped || obj != g_rc_obj) { g_rc_obj = obj; g_rc_stable = 0; return; }
         if (++g_rc_stable < 10) return;
-        if (!music_present()) { lg("Radio: no music, Custom station not added"); g_rc_state = -1; return; }
+        if (!music_present()) { lg("Radio: no music, Custom station not added"); no_music_notice(); g_rc_state = -1; return; }
         if (ri_wanted()) { lg("Radio: radio list stable (141 / 22): inject mode, hidden station unlock (no clone)"); ri_unlock(obj); g_rc_state = 2; g_rc_play = 0; return; }
         lg("Radio: clone mode retired: set no tv.txt in RADIO_DIR (inject) to enable the radio"); g_rc_state = -1;
         return;
@@ -3389,7 +3395,7 @@ static void ri_install(void) {
            (unsigned long long)slot, (unsigned long long)(g_base + RI_GENF));
         if (!g_ri_conflict_notified) {
             g_ri_conflict_notified = 1;
-            notify("Radio: another radio is active; radio off to avoid conflict");
+            notify("another Custom Radio is active - staying off to avoid a conflict");
         }
         g_ri = -1; return;
     }
@@ -4398,7 +4404,7 @@ static void own_tick(void) {
         if (++g_own_try >= OWN_TRIES) {
             g_own_pending = 0; last_n = -1; g_own_try = 0; g_own_next_t = 0;
             lg("Standalone radio: own memory block not made after %d tries: radio disabled this game", OWN_TRIES);
-            notify("Radio: own memory block unavailable; radio disabled.");
+            notify("couldn't start - game memory block unavailable (see /data/vi-radio/radio.log)");
             player_cmd("pause");
             return;
         }
@@ -4419,7 +4425,7 @@ static void own_tick(void) {
         else if (st == S_ORIG && !apply_group(g_base, g)) lg("%s: applied (own memory block)", g->name);
         else { if (st != S_ORIG) log_mixed(g_base, g); lg("%s: SKIPPED (own memory block %s, state %d)", g->name, g_own ? "there" : "not made", st); bad++; }
     }
-    if (bad) notify("%d patches could not be added (see /data/vi-radio/radio.log)", bad);
+    if (bad) notify("applied with %d warning(s) - see /data/vi-radio/radio.log", bad);
 }
 
 /* Cover worker control block (P3-B step 5.2a + 5.2b fix) -- own block 0xE880010
@@ -4715,7 +4721,7 @@ static uint64_t patch_game(pid_t pid) {
     for (int i = 0; i < 1000 && !(g_cr3 = proc_cr3(pid)); i++) usleep(10000);
     if (g_cr3) { int pri = phys_rw_init(pid); blg("patch_game: phys_rw_init rc=%d", pri); lg("patch_game: phys_rw_init rc=%d", pri); }
     lg("GTA pid %d base 0x%llx cr3 %llx", pid, (unsigned long long)base, (unsigned long long)g_cr3);
-    if (!base || !g_cr3) { notify("could not reach the game"); return 0; }
+    if (!base || !g_cr3) { notify("waiting for GTA VI to start..."); return 0; }
     /* own memory block: made later by own_tick; patches that live in it are applied then */
     g_own = 0; g_own_pending = 1; g_own_try = 0; g_own_next_t = 0;
 
@@ -4726,7 +4732,7 @@ static uint64_t patch_game(pid_t pid) {
     sig_load(base);
     if (g_sig_state == SIG_STATE_DRIFT || g_sig_state == SIG_STATE_PARSE) {
         lg("sig: version drift: radio off, no writes");
-        notify("Radio disabled: game signature drift (%d/%d checks)", g_sig_passed, g_sig_checks);
+        notify("off for this game version (signature %d/%d) - see /data/vi-radio/radio.log", g_sig_passed, g_sig_checks);
         player_cmd("pause");
     }
 
@@ -4761,7 +4767,7 @@ int main(void) {
     /* stays running until the console is turned off or rest mode ends the process: every GTA VI launch is
        patched again */
     pid_t pid = find_gta();
-    if (pid < 0) notify("ready. Start GTA VI now.");
+    if (pid < 0) notify("v%s ready. Start GTA VI now.", VI_RADIO_VERSION);
     for (;;) {
         if (pid < 0) {
             pid = wait_game();

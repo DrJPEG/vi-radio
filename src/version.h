@@ -4,9 +4,9 @@
  *   Suffix -dev for in-progress builds; -beta reserved for the pre-release just before 1.0.
  *   Unproven/P5 work uses the next minor (0.7.0) while 0.6.0 remains the verified P4 baseline.
  *   Last shipped release was v0.2.0-beta.
- *   Current values (v1.0 work in progress): VI_RADIO_VERSION "0.8.0-dev", VI_RADIO_STEP "J5 playlist button"
+ *   Current values (v1.0 work in progress): VI_RADIO_VERSION "0.8.0-dev", VI_RADIO_STEP "Phase D messages"
  *   0.7.0-dev is the last verified baseline (its source is tagged v0.7.0-dev-verified).
  */
 #pragma once
 #define VI_RADIO_VERSION "0.8.0-dev"
-#define VI_RADIO_STEP    "J5 playlist button"
+#define VI_RADIO_STEP    "Phase D messages"

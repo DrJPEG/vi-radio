@@ -5,7 +5,7 @@
 //   control:  UDP 127.0.0.1:9112 (for the VI-PATCH Settings rows) or /data/vi-radio/cmd.txt (fallback):
 //             next | prev | pause | resume | stop | vol N | mode car|always | status (UDP only: reply line)
 //   mode=car: plays only while the player is in a vehicle (read from GTA VI's memory), mode=always: everywhere.
-//   log:      /data/vi-radio/radio.log   (also the service's lines from UDP 9119)
+//   log:      /data/vi-radio/player.log  (also the service's lines from UDP 9119)
 #include <dirent.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -69,6 +69,19 @@ static void notify(const char *fmt, ...) {
     vsnprintf(n.msg, sizeof n.msg, fmt, a);
     va_end(a);
     L("NOTE %s", n.msg);                       /* log only: no on-screen notifications (user 2026-12-01) */
+}
+/* on-screen toast, same mechanism as the payload's notify() in src/viradio.c: the one player message
+   worth showing is "no music found"; every other message above stays log-only. */
+static void toast(const char *fmt, ...) {
+    notify_t n;
+    memset(&n, 0, sizeof n);
+    strcpy(n.msg, "VI-Radio: ");
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(n.msg + strlen(n.msg), 2000, fmt, a);
+    va_end(a);
+    L("NOTE %s", n.msg);                       /* still logged, like every notify */
+    sceKernelSendNotificationRequest(0, &n, sizeof n, 0);
 }
 static double now_s(void) {
     struct timespec ts;
@@ -908,7 +921,7 @@ int main(void) {
     syscall(SYS_thr_set_name, -1, "vi-radio-pl.elf");   /* distinct identity: payload managers must see the player, not the loader default */
     mkdir("/data/vi-radio", 0777);
     mkdir(DIR_, 0777);
-    g_log = fopen(DIR_ "/radio.log", "w");
+    g_log = fopen(DIR_ "/player.log", "w");
     L("VI-Patch radio player v1");
 
     int lock = socket(AF_INET, SOCK_DGRAM, 0);
@@ -930,7 +943,7 @@ int main(void) {
     load_settings();
     scan(MUSIC_DIR);
     for (int u = 0; u < 8; u++) { char p[32]; snprintf(p, sizeof p, "/mnt/usb%d/radio", u); scan(p); }
-    if (!g_nt) { notify("📻 no music found in %s or USB:/radio", MUSIC_DIR); return 1; }
+    if (!g_nt) { toast("no music found in %s or USB:/radio", MUSIC_DIR); return 1; }
     qsort(g_tracks, g_nt, sizeof g_tracks[0], cmp);
     if (g_shuffle) {
         srand((unsigned)time(NULL));
@@ -963,7 +976,7 @@ int main(void) {
 
     g_inject = access(DIR_ "/tv.txt", F_OK) != 0;   /* default: the game's own radio; tv.txt = old ShellUI TV path */
     if (g_inject) L("inject: music through the game's own radio (wave player), no TV service");
-    else if (vr_inject_service(Ls) < 0) { notify("📻 speaker service could not start (radio.log)"); return 1; }
+    else if (vr_inject_service(Ls) < 0) { notify("📻 speaker service could not start (player.log)"); return 1; }
 
     g_sock = socket(AF_INET, SOCK_DGRAM, 0);
     struct timeval tv = {.tv_sec = 0, .tv_usec = 200 * 1000};
