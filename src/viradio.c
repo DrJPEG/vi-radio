@@ -1537,9 +1537,9 @@ static void ri_stay(void) {
    checked (class + the rest of "Thrillbilly Mud Club Radio") and filled into the capture slot, so rc_cap_poll finishes
    before anyone opens the wheel. Not that object: the capture waits for the wheel as before. */
 #define RI_STG     0xE884000u                    /* song name, written by vi-radio-pl.elf */
-#define RI_LBL_A   0xE8840C0u
-#define RI_LBL_B   0xE8841C0u
-#define RI_LBL_N   0x80u
+#define RI_LBL_A   0xE884400u
+#define RI_LBL_B   0xE884500u
+#define RI_LBL_N   0x100u
 #define RI_LBL_OBJ 0x80616726D10ull
 static uint64_t g_lbl_obj, g_lbl_orig; static char g_lbl_last[RI_LBL_N]; static int g_lbl_on;
 /* PR #215: label re-arm machinery */
@@ -1630,12 +1630,19 @@ static void ri_label(void) {
     if (active != seen) { seen = active; seen_t = now_ms(); }
     if (now_ms() - seen_t >= 500) g_lbl_on = seen;
     phys_rw(g_base + RI_STG, song, sizeof song - 1, 0);
-    if (g_lbl_on && song[0]) {                     /* R2 / L2 hint with the game's own glyphs (lowbit's label) */
-        static const char hint[] = "~n~~n~~INPUT_SCRIPT_LT~ ~INPUT_SCRIPT_RT~ Skip song";   /* empty line: buttons apart from the song */
+    if (g_lbl_on && song[0]) {                     /* L2 / R2 skip hint + L3 / R3 playlist hint, the game's own glyphs */
+        /* Skip-song hint (L2/R2) always; the playlist-switch hint (L3 = previous, R3 = next) only when more than one
+           playlist exists. INPUT_SCRIPT_LS / RS are the game's input-name glyphs for L3 / R3, next to INPUT_SCRIPT_LT
+           / RT (Leonida EE precedent, 2026-12-24). */
+        char hint[128];
+        if (g_fic_n > 1)
+            snprintf(hint, sizeof hint, "~n~~n~~INPUT_SCRIPT_LT~ ~INPUT_SCRIPT_RT~ Skip song   ~INPUT_SCRIPT_LS~ ~INPUT_SCRIPT_RS~ Playlist");
+        else
+            snprintf(hint, sizeof hint, "~n~~n~~INPUT_SCRIPT_LT~ ~INPUT_SCRIPT_RT~ Skip song");
         /* the player writes the lines itself (<= 80 bytes): station or folder ~n~ title [~n~ artist]; an older player
            wrote one line "Artist - Title" without a ~n~, then "Custom" goes on top as before */
         int lines = strstr(song, "~n~") != NULL;
-        size_t room = RI_LBL_N - 1 - (lines ? 0 : 9) - (sizeof hint - 1), n = strnlen(song, sizeof song - 1);
+        size_t room = RI_LBL_N - 1 - (lines ? 0 : 9) - strlen(hint), n = strnlen(song, sizeof song - 1);
         if (n > room) { n = room; while (n && ((unsigned char)song[n] & 0xC0) == 0x80) n--; while (n && song[n - 1] == '~') n--; }
         song[n] = 0;
         snprintf(t, sizeof t, lines ? "%s%s" : "Custom~n~%s%s", song, hint);
