@@ -1,5 +1,43 @@
 # Changelog
 
+## v1.0.0
+
+Lean-core release: standalone Custom Radio for Miami Simulator 6 `PPSA38500` `01.002.001`.
+
+### Added
+- **Live covers** - the wheel cover updates live while the wheel is open (P5).
+- **Self-driven cover worker** - covers are built on a payload-owned thread
+  (`RawImage::Create` / `GetTexture` off the game UI thread) and published through the iconpick hook;
+  no game text-lookup hook, no eboot icon blob (P3-B item 6).
+- Stock cover with a per-playlist hue rotation for playlists with no `cover.png` / `cover.jpg`.
+- `playlist_button=0|1` setting - Square/Circle (default) or L3/R3 playlist switching (Phase J).
+- **P4 coexistence matrix** - console-verified coexistence against the co-resident mods
+  (stock VI-Patch, ps5-fg-ng, ps5-mvfg, ViceTuner, ViceFX, LPZ Framegen, Leonida EE).
+- `THIRD_PARTY_NOTICES.md` - credits & attribution (Phase C).
+- Split logs - the player writes `/data/vi-radio/player.log`; the payload keeps
+  `/data/vi-radio/radio.log` (fixes the "w"-mode clobber).
+
+### Changed
+- **P2 lean-core bloat strip** - removed every non-radio stock feature (gyro aim, color filter,
+  weather, freecam, 120 Hz, FOV, no-clothing, character swaps, ultrawide, unlock extras and the stock
+  display patches); only the radio path remains.
+- **P3 hook minimization** - reduced to the radio-required hooks and retired the 5 clone-mode wheel
+  workarounds; clone mode removed (P3).
+- Default playlist switch is now **Square = previous, Circle = next** (was L3/R3); L3/R3 is the
+  opt-in `playlist_button=1` (Phase J).
+- **ONE settings file** `/data/vi-radio/vi-radio.txt` - the old `# VI-Patch Payload` template, the
+  `Custom radio` toggle and the `GROUPS` table were removed (Phase J); volume default is now `100`.
+- **Settings migration** - the old `radio.txt` / `music/radio.txt` config is migrated once to the
+  single `/data/vi-radio/vi-radio.txt` file (Phase J).
+- On-screen messages audited and reworded; failures are made non-alarming and the boot toast is
+  versioned (Phase D).
+- Credits/attribution expanded.
+
+### Fixed
+- **`phys_rw` write-primitive fixes (LEE #240)** - game-memory pixel and state writes no longer use
+  `kernel_proc_copyin`, which can panic ("copyin: has nonsleeping lock") against a GPU-held texture.
+  Kept as robustness (not the cause of the documented ps5-fg-ng-startup interaction).
+
 ## v0.2.0-beta - 2026-12-11
 
 Coexistence and upstream-parity milestone.
