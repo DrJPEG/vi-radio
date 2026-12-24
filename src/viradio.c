@@ -2461,7 +2461,7 @@ static int own_ensure(pid_t pid, uint64_t base) {
     static uint8_t page[0x4000];
     memset(page, 0, sizeof page);
     int wr = 0;
-    for (uint64_t o = 0; o < OWN_SZ; o += sizeof page) wr |= kernel_proc_copyin(pid, page, (intptr_t)(blk + o), sizeof page);
+    for (uint64_t o = 0; o < OWN_SZ; o += sizeof page) wr |= phys_rw(blk + o, page, sizeof page, 1);
     uint32_t chk = 1;
     int pr = phys_rw(blk + OWN_SZ - 4, &chk, 4, 0);
     blg("Own block: %llx..%llx (RVA %x), touch %d, phys_rw %d", (unsigned long long)blk,
@@ -2661,7 +2661,7 @@ static void radvol_tick(void) {
 static int rc_rd(uint64_t a, void *v, size_t n) { return kernel_proc_copyout(g_pid, (intptr_t)a, v, n); }
 static int rc_wr(uint64_t a, const void *v, size_t n) {
     uint8_t chk[0x18];
-    if (kernel_proc_copyin(g_pid, (void *)v, (intptr_t)a, n)) return -1;
+    if (phys_rw(a, (void *)v, n, 1)) return -1;
     if (n <= sizeof chk && (rc_rd(a, chk, n) || memcmp(chk, v, n))) return -2;
     return 0;
 }
@@ -3683,8 +3683,8 @@ static int lv_retract(uint32_t head) {
     lv_q q; lv_ev chk; uint32_t zero = 0;
     if (lv_queue(&q) != g_lv.entry || q.count != 1 || q.head != head ||
         rc_rd(q.ring + (uint64_t)head * sizeof chk, &chk, sizeof chk) || chk.id != LV_SELECT || chk.index != g_lv.other) return -1;
-    kernel_proc_copyin(g_pid, &zero, (intptr_t)(g_lv.entry + 12), 4);
-    kernel_proc_copyin(g_pid, &head, (intptr_t)(g_lv.entry + 0x14), 4);   /* tail back too */
+    phys_rw(g_lv.entry + 12, &zero, 4, 1);
+    phys_rw(g_lv.entry + 0x14, &head, 4, 1);   /* tail back too */
     return lv_queue(&q) == g_lv.entry && !q.count && q.head == head && q.tail == head ? 0 : -1;
 }
 static int lv_input_idle(int64_t now) {
@@ -3716,7 +3716,7 @@ static void lv_tick(void) {
         static uint64_t ge; static uint32_t gh, gt; static int gseen;
         if (e && !q.count && q.cap && q.cap <= 64 && q.head != q.tail && q.tail < q.cap) {
             if (gseen && ge == e && gh == q.head && gt == q.tail) {
-                uint32_t t = q.tail; int r = kernel_proc_copyin(g_pid, &t, (intptr_t)(e + 0x10), 4);
+                uint32_t t = q.tail; int r = phys_rw(e + 0x10, &t, 4, 1);
                 lg("Radio live label: wheel queue repaired (head %u -> tail %u) rc %d", q.head, q.tail, r);
                 gseen = 0; e = lv_queue(&q);
             } else { gseen = 1; ge = e; gh = q.head; gt = q.tail; }
@@ -4167,7 +4167,7 @@ __attribute__((unused)) static void ip_folder_changed(void) {
     const uint8_t *px = fic_pixels(g_fold);
     memcpy(buf, px, sizeof buf);
     if (bgra) for (size_t i = 0; i < sizeof buf; i += 4) { uint8_t t = buf[i]; buf[i] = buf[i + 2]; buf[i + 2] = t; }
-    int r = kernel_proc_copyin(g_pid, buf, (intptr_t)mem, sizeof buf);
+    int r = phys_rw(mem, buf, sizeof buf, 1);
     if (!r) g_show_art = g_fold;
     lg("Radio folders: folder %d picture written into the shown icon (%llx) rc %d", g_fold, (unsigned long long)mem, r);
 }
