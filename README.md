@@ -142,6 +142,21 @@ XML "Gyro aim" entry.
 `CAVES.md` lists the exact eboot / own-block / bss byte ranges this payload reserves, so other
 payload and XML authors can coexist.
 
+## Known issues & fixes
+
+If you're seeing crashes, **back up your saves first**, then try these fixes:
+
+- **Rare crash with ps5-fg-ng (SIGBUS / `copyin`).** Using the radio wheel while
+  ps5-fg-ng is resident can *rarely* crash the game; standalone (with no fg-ng)
+  is unaffected. Fix: load a different save, or **re-save in place** over it
+  (the affected state clears); and avoid the radio wheel while fg-ng is still
+  starting up. This is a known frame-generation interaction, reported upstream.
+- **A save that crashes on load with Custom radio.** Load it once and re-save
+  (or load a different save); it then loads fine. Same class as the upstream
+  VI-Patch save-load crash.
+- **No on-screen feedback for the radio volume** while the radio player is
+  running (the RadVol row is payload-only for now).
+
 ## Build
 
 - Windows: `build_all.ps1` (single entry point: player ELF → outer payload → artifact hashes) or
