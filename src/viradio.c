@@ -1206,13 +1206,19 @@ static void rc_pad(void) {
     }
 
     if (in_wheel) {
-        /* L3 with the wheel open on Custom = next folder, wrapping round over the folders with songs (folders in
-           Custom, issues #131 / #149). User 2026-12-04: the wheel is held open with D-pad Left, so R3 there = R3 +
-           Left = Freecam; L3 instead. The L3 + D-pad song skip is off while the wheel is open (the wheel is held
-           open with D-pad Left, so L3 + Left would also be "previous song"); R2 / L2 below still skip songs there. */
-        if ((h & 0x200) && !(g_pad_last & 0x200) && g_fic_n > 1) {
+        /* Playlist switch with the wheel open on Custom: R3 = next folder, L3 = previous folder, wrapping round
+           over the folders with songs (folders in Custom, issues #131 / #149). Pads: L3 0x200, R3 0x400, Left 0x8000.
+           Freecam was a VI-Patch-only feature (deleted in P2), so R3 is free here; the L3 + D-pad song skip is off
+           while the wheel is open (the wheel is held with D-pad Left, so L3 + Left would also read as "previous
+           song"); R2 / L2 below still skip songs there. */
+        int nx = (h & 0x400) && !(g_pad_last & 0x400);   /* R3 press edge = next playlist */
+        int pv = (h & 0x200) && !(g_pad_last & 0x200);   /* L3 press edge = previous playlist */
+        if ((nx || pv) && g_fic_n > 1) {
             int k = g_fold;
-            for (int i = 0; i < g_fic_n; i++) { k = (k + 1) % g_fic_n; if (g_fic_songs[k]) break; }
+            for (int i = 0; i < g_fic_n; i++) {
+                k = nx ? (k + 1) % g_fic_n : (k - 1 + g_fic_n) % g_fic_n;
+                if (g_fic_songs[k]) break;
+            }
             if (k != g_fold) {
                 char c[24]; int was = g_fold;
                 snprintf(c, sizeof c, "folder %d", k);
@@ -1221,7 +1227,7 @@ static void rc_pad(void) {
                 if (g_show_k >= 0) { m3_repaint(g_fold); }
                 fic_save();
                 lg("Radio folders: switch to folder %d: entry published", k);
-                lg("Radio: wheel open on Custom: L3: folder %d -> %d (%s)", was, k, g_fic_name[k]);
+                lg("Radio: wheel open on Custom: %s: folder %d -> %d (%s)", nx ? "R3" : "L3", was, k, g_fic_name[k]);
             }
         }
     } else {
