@@ -1,0 +1,163 @@
+# VI-Radio signature facts - PPSA38500 (GTA VI) 01.003.001
+#
+# Licence: data CC0-1.0; format and tools GPL-3.0-or-later.
+# Provenance (B-2-1): every address below was derived from OUR 01.003.001 eboot dump
+# (_Sources/eboots/01.003.001/eboot.bin) with tools/eboot_read.py (derived B = 0x440D0),
+# never guessed. Where LEE v3.0.0 has an 01.003.001 counterpart
+# (src/game/01.003.001/{data_radio.h,shared.h,data_bagpic.h}) the value agrees with it;
+# the agreement is noted, the dump is the authority. Verification evidence per line is
+# in the comments: "identical bytes" = original 01.002 bytes/prologue found at the
+# 01.003 RVA; "refs" = code RIP-relative reference count at the 01.003 RVA matches the
+# 01.002 RVA (01.003/01.002 counts); bss/zero file data cannot be byte-checked.
+# Full table: docs/VERSION-DELTA-01003001.md sec. 1.
+#
+# Convention: all keys are module-relative (RVA), same space as PPSA38500-01.002.001.txt.
+# In the dump, VA = RVA + 0x440D0 (embedded ELF at file offset 0x1A0).
+#
+# Runtime format (src/sig_values.c):
+#   name = 0x<rva>                 fact: a resolved module-relative address
+#   check.<rva> = 0x<u32>|...      dword at base+rva must equal one of the values
+#   checkq.<rva> = 0x<u64>|...     qword at base+rva must equal one of the values
+#   check.rel.<rva> = ...          same, after subtracting eboot_base (pointers/targets)
+#   checkq.rel.<rva> = ...
+#   check8.<rva> = <hex>|<hex>   1..8 raw bytes at base+rva must equal one alternative
+#                                  (2..16 even hex digits per alternative)
+#   gate = 3/4                     minimum share of checks that must pass
+#
+# Unlike the 01.002.001 table, the [checks] lines below carry only values read from our
+# 01.003.001 dump. The 01.002 table's second ("ours") alternatives are 01.002 patch
+# bytes (relative jumps to 01.002 caves) and are version-specific: add the 01.003
+# replacement alternatives when the 01.003 patch bytes are assembled.
+
+[meta]
+title=PPSA38500
+version=01.003.001
+module_base=0x400000
+gate=3/4
+
+[facts]
+# --- wave player / audio ---------------------------------------------------
+# RI_VT: bss/zero slot; refs 3/2, LEE RI_VT 0xA2F1688.
+# RI_GENF: 31 identical prologue bytes (554889e541574156...), LEE RI_GENF 0x5CC5E0.
+# audio_engine: bss; refs 1468/1495, LEE RI_AUDIO_GLOBALS 0xE6D7F80.
+# audio_engine_tick: = audio_engine + 0x1548; reverse ref mod-disp identical to 01.002.
+# mixer: bss; refs 130/130, LEE RI_MIXER_OUT 0xDC5F198.
+# mixer_pool: = mixer + 0x28 (same offset as 01.002); refs 74/73.
+# station_current_track: 10 identical bytes (554889e5415653...), refs 19/19, LEE NOTRACK_SITE 0xF9C0B0.
+# callback_vtable: bss/zero; refs 3/3, LEE RW_CB_VT 0xA24A5E8.
+wave_player_vtable=0xA2F1688
+wave_player_generate=0x5CC5E0
+audio_engine=0xE6D7F80
+audio_engine_tick=0xE6D94C8
+mixer=0xDC5F198
+mixer_pool=0xDC5F1C0
+station_current_track=0xF9C0B0
+callback_vtable=0xA24A5E8
+
+# --- radio manager (LEE RADIO_OBJECT 0xDC08A10 + fields, doc sec. 1.2 offsets) --
+# bss; base refs 356/357. Field addresses = 0xDC08A10 + 01.002 field offset
+# (single struct: ui +0x8, ui_count +0x10, list +0x40, count +0x840, wheel +0x964,
+# callbacks +0xD78, tuned +0xF68, vehicle +0xF98, radio_on +0x1008).
+radio_mgr=0xDC08A10
+radio_mgr.tuned=0xDC09978
+radio_mgr.wheel=0xDC09374
+radio_mgr.count=0xDC09250
+radio_mgr.list=0xDC08A50
+radio_mgr.vehicle=0xDC099A8
+radio_mgr.ui=0xDC08A18
+radio_mgr.ui_count=0xDC08A20
+radio_mgr.callbacks=0xDC09788
+radio_mgr.radio_on=0xDC09A18
+
+# --- text store (our-only; derived from the matching 01.003 functions) -------
+# text_lookup_site = LEE CAP_SITE 0x1E19C40: 50 identical bytes with 01.002 0x1F6B340;
+#   inside it the same 3 RIP disps (+0xC9/+0xDB/+0xE2) point at group_count/mask/groups.
+# text_store.lookup 0x8B54B50: 01.003 image of 0x8BE9B30 (identical head, 2/2 refs);
+#   inside it the same 4 RIP disps (+0x14/+0x21/+0x3D/+0x4D) point at count/bitmap/pool/stride.
+# text_store.* are bss; each has 1/1 code ref (as 01.002); text_map.group_count 3/3,
+#   text_map.groups 1/1, text_map.mask 24/24.
+text_lookup_site=0x1E19C40
+text_store.count=0xE687974
+text_store.bitmap=0xE687988
+text_store.pool=0xE687968
+text_store.stride=0xE687970
+text_store.lookup=0x8B54B50
+text_map.group_count=0xE687A90
+text_map.groups=0xE687A98
+text_map.mask=0xE687AA0
+
+# --- icons (docs/VERSION-DELTA-01003001.md sec. 1.4) ------------------------
+# icon_site 0x37154B0: unique match of 01.002 0x2402FB0 (39 identical bytes), the earlier
+#   recon candidate now confirmed from our dump.
+# icon_index.* are bss; refs: buckets 19/21, counts 21/23, pages 54/58, slots 211/215.
+#   LEE 01.003 data_bagpic.h agrees: BP_FILES=0xE296290 (buckets),
+#   BP_FILES_N=0xE294280 (counts), BP_PACKS=0xE293280 (pages),
+#   BP_FILES_FAST=0xE294278 (our 0xE377BF8 + same shift, 0 refs both).
+# icon_texture_vtable: bss/zero; refs 5/6. ui_texture_vtable = LEE RI_TEX_VT; refs 7/7.
+icon_site=0x37154B0
+icon_index.buckets=0xE296290
+icon_index.counts=0xE294280
+icon_index.pages=0xE293280
+icon_slots=0xE68B960
+icon_texture_vtable=0xA2F4D40
+ui_texture_vtable=0xA341D40
+
+# --- input / script events / image ------------------------------------------
+# pad0: bss; refs 3/3, LEE PAD0 0xDF7FCB0; held/prev = pad0+0x30/+0x34 (as 01.002, LEE).
+# script_events: bss; refs 15/15, LEE LV_EVENTS 0xE684FF0.
+# image.bss_end = 0xE6E1DA8: LOAD[7] 0xA34C000 + p_memsz 0x4395DA8, exact (LEE BSS_TAIL_LO).
+pad0=0xDF7FCB0
+pad.held=0xDF7FCE0
+pad.prev=0xDF7FCE4
+script_events=0xE684FF0
+image.bss_end=0xE6E1DA8
+# UNRESOLVED (needs-re) - import.error / bm_got_error (01.002: 0xA3EA5F0) and
+# bm_got_mprotect (01.002: 0xA3EA9A8) are GOT slots. They could NOT be located in the
+# 01.003.001 dump: the old region holds opaque non-zero bytes (0xA3EA5F0 reads
+# f902150282068686, 0xA3EA9A8 reads 74940606f9ea847d), not the zero-filled GOT image
+# 01.002 had. No value is recorded here; do not guess one. See doc sec. 1.4 / 5.
+# import.error=0xA3EA5F0
+
+# --- custom-radio patch sites (LEE 01.003 gCRG originals; P3-A omitted the 5 wheel
+# --- workarounds, the sites stay listed as version checks) -------------------
+# retune_site: 43 identical bytes, LEE gCRG 0x118538e original 4c8ba548efffff.
+# quiet_site_a/b: 7-byte original 4c8bbd60fdffff matches LEE gCRG 0x5466ee/0x547689
+#   (our 01.002 bytes were 4c8ba5...; the 01.003 site bytes are LEE's).
+# random_pick_site: f7b964090000, LEE gCRG 0x69f31c2.
+# next_station_site: 71 identical bytes with 0xE4416B, LEE gCRG 0x1185b85 original
+#   488b44d740488b9068030000.
+retune_site=0x118538E
+quiet_site_a=0x5466EE
+quiet_site_b=0x547689
+random_pick_site=0x69F31C2
+next_station_site=0x1185B85
+
+[checks]
+# Every expected value below was read from the 01.003.001 dump with tools/eboot_read.py
+# (B = 0x440D0); the 01.003 RVA was derived from the matching 01.002 check site.
+# Original-only: the 01.002 "ours" alternatives were 01.002 patch bytes and are not
+# valid here; add the 01.003 replacements when the 01.003 patch bytes exist. On a
+# patched image the two hook checks (0xF9C0B0, 0x37154B0) fail until then; gate 3/4
+# tolerates 2 of 8 (6 must pass).
+#
+# slot 0 of the wave player vtable = GenerateFrame (LEE RI_GENF 0x5CC5E0), or our cave
+# after inject (RI_CAVE 0xE882800, own block unchanged across versions), or 0 in the
+# file (R_X86_64_RELATIVE slot, filled at load).
+checkq.rel.0xA2F1688 = 0x5CC5E0|0xE882800|0x0
+# song-line entry prologue: push rbp; mov rbp,rsp; push r14; push rbx.
+# 01.003 dump at 0xF9C0B0: 554889e541565348... (also LEE gCRG 0x00f9c0b0 original).
+check8.0xF9C0B0 = 554889e5415653
+# icon image site: mov rsi,[rcx]; test rsi,rsi; je +0x28.
+# 01.003 dump at 0x37154B0: 488b314885f67428c5f92845a0... (39 identical bytes).
+check8.0x37154B0 = 488b314885f67428
+# retune gate dword: 01.003 dump at 0x118538E bytes 4c 8b a5 48 = 0x48A58B4C.
+check.0x118538E = 0x48A58B4C
+# quiet cave A dword: 01.003 dump at 0x5466EE bytes 4c 8b bd 60 = 0x60BD8B4C.
+check.0x5466EE = 0x60BD8B4C
+# quiet cave B dword: 01.003 dump at 0x547689 bytes 4c 8b bd 60 = 0x60BD8B4C.
+check.0x547689 = 0x60BD8B4C
+# random station pick: idiv dword [rcx+0x964]; 01.003 bytes f7 b9 64 09 = 0x0964B9F7.
+check.0x69F31C2 = 0x0964B9F7
+# next-station skip: mov rax,[r15+r8*8+0x40]; mov rdx,[rax+0x368].
+# 01.003 dump at 0x1185B85: 488b44d740488b9068030000 (71 identical bytes).
+check8.0x1185B85 = 488b44d740488b90
