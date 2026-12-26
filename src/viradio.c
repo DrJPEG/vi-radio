@@ -2471,7 +2471,7 @@ static int own_ensure(pid_t pid, uint64_t base) {
     /* phys_rw sanity check: read the wave vtable slot 0 (base + 0xA395598) */
     {
         uint8_t vt_check[8];
-        int vt_rc = phys_rw(base + 0xA395598u, vt_check, 8, 0);
+        int vt_rc = phys_rw(base + RI_VT, vt_check, 8, 0);
         if (vt_rc == 0)
             blg("own_ensure: phys_rw sanity at base+0xA395598 rc=0");
         else
@@ -3404,7 +3404,7 @@ static void ri_install(void) {
 static const uint8_t RI_BLANK_CODE[37] = { 0x48, 0x8b, 0x05, 0xb1, 0x1d, 0x00, 0x00, 0x48, 0x39, 0xc7, 0x74, 0x11, 0x48, 0x8b, 0x05,
                                            0x25, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x08, 0x48, 0x39, 0xc7, 0x75, 0x03, 0x31,
                                            0xc0, 0xc3, 0xe9, 0x4b, 0xfd, 0xff, 0xff };
-static const uint8_t RI_BLANK_JMP[7] = { 0xe9, 0x4b, 0xa1, 0xd3, 0x0c, 0x90, 0x90 };  /* site -> RI_BLANK */
+static const uint8_t RI_BLANK_JMP[7] = { CRG_RI_BLANK_JMP_BYTES };  /* site -> RI_BLANK (generated from bindings) */
 static int g_ri_blank;                        /* 0 not yet, 1 in, -1 off */
 static void ri_song(void) {
     if (!g_ri_st) return;
@@ -3853,7 +3853,7 @@ static int g_ic;                              /* 0 idle, 1 worker request pendin
 static int64_t g_ic_t;
 static uint64_t g_ic_tex, g_ic_orig, g_ic_slot, g_ic_img;
 static int g_ic_wait_log;
-static const uint8_t IC_NAMES_JMP[8] = { 0xe9, 0xbb, 0x9e, 0x91, 0x0c, 0x90, 0x90, 0x90 };
+static const uint8_t IC_NAMES_JMP[8] = { CRG_IC_NAMES_JMP_BYTES };  /* names/text-lookup site -> own cave (generated from bindings) */
 static uint64_t icon_row_slot(uint64_t key) {
     uint8_t fast = 0; uint64_t arr = 0, tab = 0, page = 0, base = 0; uint16_t n = 0, idx = 0, b2[2];
     uint32_t i0 = (uint32_t)(key & 0xFFF);
@@ -4101,7 +4101,7 @@ static void ic_follow(void) {
    game-owned memory; folders = one fixed entry per folder, switching = one 8-byte store. */
 /* iconpick2.h (IP2_CAVE_LEN / IP2_CAVE_HEX) is included with the other radio includes above. */
 static const uint8_t IP_SITE_ORIG[8] = { 0x48, 0x8b, 0x31, 0x48, 0x85, 0xf6, 0x74, 0x28 };
-static const uint8_t IP_SITE_NEW[8]  = { 0xe9, 0x4b, 0xfd, 0x47, 0x0c, 0x90, 0x90, 0x90 };   /* jmp 0xE882D00; nop x3 */
+static const uint8_t IP_SITE_NEW[8]  = { CRG_IP_SITE_NEW_BYTES };   /* jmp IP_CAVE (generated from bindings) */
 static int g_ip, g_ip_rebuilds;             /* g_ip: 0 not yet, 1 hooked (cur 0), 2 ours in use, -1 off */
 static int g_ip_warned;                     /* once per game: told that cover art is off (code conflict) */
 
@@ -4667,15 +4667,34 @@ static uint64_t patch_game(pid_t pid) {
        radio_wanted() then keeps own_tick from applying the radio set on a drift/parse. */
     sig_load(base);
 
-    /* GTA VI version detection (additive): 01.003.001 is detected and left
-       alone; 01.002.001 and unknown fall through to today's behavior. */
+    /* GTA VI version detection. Build-aware: a build patches ONLY its own game
+       version, identified via GAME_VID from build.h. The 01.003.001 build (the
+       only one whose GAME_VID is 01.003.001) uses the new gate. The 01.002.001
+       build keeps its exact B-2-2 behavior - additive detection where 01.003.001
+       is detected and left alone and 01.002.001/unknown fall through unchanged -
+       so its artifact stays byte-identical. */
     int v = vid_identify(base, vid_read_game);
+#if GAME_VID == VID_01003001
+    if (v != GAME_VID) {
+        const char *vname;
+        if (v == VID_01002001) vname = "01.002.001";
+        else if (v == VID_01003001) vname = "01.003.001";
+        else vname = "unknown";
+        lg("GTA VI %s detected: this %s build patches only its own version (%s), so nothing was changed",
+           vname, GAME_VERSION, GAME_VERSION);
+        notify("this GTA VI is version %s: this VI-Radio build (%s) patches only %s, so nothing was changed.",
+               vname, GAME_VERSION, GAME_VERSION);
+        return base;
+    }
+    lg("GTA VI %s detected", GAME_VERSION);
+#else
     if (v == VID_01003001) {
         lg("GTA VI 01.003.001 detected: this build supports 01.002.001 only, so nothing was changed");
         notify("this GTA VI is version 01.003.001: this VI-Radio build supports 01.002.001 only, so nothing was changed.");
         return base;
     }
     if (v == VID_01002001) lg("GTA VI 01.002.001 detected");
+#endif
 
     if (g_sig_state == SIG_STATE_DRIFT || g_sig_state == SIG_STATE_PARSE) {
         lg("sig: version drift: radio off, no writes");

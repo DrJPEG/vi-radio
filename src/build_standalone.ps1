@@ -114,6 +114,11 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $py (Join-Path $srcDir 'asm\gen_ri_stay.py') $GameVersion
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# Generate per-version gCRG patch bytes + iconpick v2 cave from bindings.h
+# (writes src/game/<ver>/crg_bytes.h and src/game/<ver>/iconpick2.h; nasm-free)
+& $py (Join-Path $srcDir 'gen_crg_bytes.py') $GameVersion
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 # Regenerate the embedded player ELF header from the freshly built player
 $plElf = Join-Path $srcDir 'radio\vi-radio-pl.elf'
 if (-not (Test-Path $plElf)) {

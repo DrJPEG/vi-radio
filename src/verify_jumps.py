@@ -111,10 +111,14 @@ def load_bindings(game_version):
             re.findall(r'^\s*#\s*define\s+([A-Za-z_]\w*)\s+(0x[0-9a-fA-F]+)[uUlL]*\b', txt, re.M)}
 
 
-def parse_patches_h(path, defines=None):
-    """Parse patches.h and return all pline entries with group info."""
+def parse_patches_h(path, defines=None, extra_text=""):
+    """Parse patches.h (plus extra_text, e.g. the version's crg_bytes.h, which
+    patches.h #includes for its gCRG rows) and return all pline entries with
+    group info."""
     defines = defines or {}
     src = open(path, encoding="utf-8").read()
+    if extra_text:
+        src = src + "\n" + extra_text
 
     group_names = dict(re.findall(r'\{\s*"([^"]+)"\s*,\s*\d+\s*,\s*[^,]+,\s*(\w+)\s*\}', src))
     owner_of = {arr: name for name, arr in group_names.items()}
@@ -383,7 +387,17 @@ def main():
 
     try:
         defines = load_bindings(game_version)
-        entries = parse_patches_h(patches_path, defines)
+        # patches.h stays version-neutral: its gCRG rows come from the version's
+        # generated crg_bytes.h, which it #includes (resolved via the -I game dir).
+        # Merge that text here so the gCRG rows are parsed for this game version.
+        crg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "game", game_version, "crg_bytes.h")
+        extra_text = ""
+        if os.path.exists(crg_path):
+            extra_text = open(crg_path, encoding="utf-8").read()
+        else:
+            print(f"  NOTE: {crg_path} not found; gCRG rows not merged", file=sys.stderr)
+        entries = parse_patches_h(patches_path, defines, extra_text)
     except RuntimeError as ex:
         print(f"ERROR: {ex}", file=sys.stderr)
         return 1

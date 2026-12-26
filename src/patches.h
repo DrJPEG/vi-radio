@@ -11,10 +11,12 @@ struct pgroup { const char *name; int def; int n; const struct pline *l; };
    live-proven): rdi == clone -> return 0, counter 0xE7C6F40. Harmless without a clone.
    P3 Group A: the 5 clone-gated wheel workarounds (gate/quietA/quietB/randpick/next-skip: sites 0xE4397C,0x6D9D0E,
    0x6DACB9,0x6AD1382,0xE4416B + caves 0xE882000/0B0/0E0/120/200) were removed - clone-mode no-ops. */
-static const struct pline gCRG[] = {
-  {0xE882170, 33, "000000000000000000000000000000000000000000000000000000000000000000", "488d05893ef4ff4839c77509ff05be4df4ff31c0c3554889e5415653e926612cf3"},
-  {NOTRACK_SITE, 7, "554889e5415653", "e9bb9ed30c9090"},
-};
+/* The gCRG patch rows are version-specific (site<->cave rel32) and are generated
+   per game version from bindings.h by src/gen_crg_bytes.py into
+   src/game/<ver>/crg_bytes.h. Own-block RVAs are fixed across versions. Included
+   here so patches.h stays version-neutral while gCRG rows come from the
+   generated header (NOTRACK_SITE and struct pline are already in scope above). */
+#include "crg_bytes.h"       /* per-version gCRG rows + inline JMP byte defines (generated) */
 
 /* J: the GROUPS table and the "Custom radio" on/off toggle are gone. The one radio patch set (gCRG)
    below is applied unconditionally (viradio.c g_radio); struct pgroup stays for that single group. */
