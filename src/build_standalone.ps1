@@ -1,7 +1,12 @@
+param([string]$GameVersion = '01.002.001')
 $env:PS5_PAYLOAD_SDK = 'D:\OpenCode\cache\opencode\ps5-payload-sdk'
 $env:PATH = 'C:\Users\Carson\.local\share\retcomm\toolchains\cmake-clang-v1\latest\bin;C:\Program Files\LLVM\bin;' + $env:PATH
 
 $rootDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path   # repo root; works from any checkout/worktree
+$gamever = @{
+  '01.002.001' = @{ AUDG='0xE7BB860'; OUTG='0xDD42B98'; GENF='0x6049F0' }
+}
+$gameverDir = Join-Path $rootDir ("src\game\" + $GameVersion)
 $src = Join-Path $rootDir 'src\viradio.c'
 $obj = Join-Path $rootDir 'vi-radio.o'
 
@@ -77,7 +82,7 @@ $riGen = Join-Path $srcDir 'radioinject\gen_ri_cave.py'
 clang --target=x86_64-unknown-linux-gnu -Os -ffreestanding -fpie -fvisibility=hidden -mno-red-zone -fno-asynchronous-unwind-tables -fno-stack-protector -fno-builtin -fno-math-errno -fno-jump-tables -fno-tree-vectorize -mno-avx -fcf-protection=none -c $riSrc -o $riObj
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-ld.lld -T $riLd -o $riElf $riObj
+ld.lld -T $riLd --defsym "AUDG=$($gamever[$GameVersion].AUDG)" --defsym "OUTG=$($gamever[$GameVersion].OUTG)" --defsym "GENF=$($gamever[$GameVersion].GENF)" -o $riElf $riObj
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 llvm-objcopy -O binary -j .text $riElf $riBin
@@ -131,7 +136,7 @@ clang -target x86_64-sie-ps5 `
   -fno-stack-protector -fno-plt -femulated-tls `
   -fvisibility-nodllstorageclass=default -O2 `
   -I src `
-  -I src/game/01.002.001 `
+  -I $gameverDir `
   -c -o $obj $src
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -150,7 +155,7 @@ clang -target x86_64-sie-ps5 `
   -isystem "$env:PS5_PAYLOAD_SDK\target\include" `
   -fno-stack-protector -fno-plt -femulated-tls `
   -fvisibility-nodllstorageclass=default -O2 `
-  -I src/game/01.002.001 `
+  -I $gameverDir `
   -c -o $obj3 $src3
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -160,7 +165,7 @@ clang -target x86_64-sie-ps5 `
   -isystem "$env:PS5_PAYLOAD_SDK\target\include" `
   -fno-stack-protector -fno-plt -femulated-tls `
   -fvisibility-nodllstorageclass=default -O2 `
-  -I src/game/01.002.001 `
+  -I $gameverDir `
   -c -o $obj4 $src4
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
