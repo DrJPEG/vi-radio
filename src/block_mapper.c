@@ -212,7 +212,8 @@ int bm_init_spec(struct BlockSpec *spec, pid_t pid, uint64_t base) {
         spec->ngaps++;
     }
 
-    /* 8 RELRO fallback windows (only for audited image). */
+    /* 8 RELRO fallback windows (only for audited image).
+     * TODO(I.3): version-parameterize RELRO windows (scattered RVAs, no single base+offset family). */
     static const uint64_t relro_windows[8] = {
         0xA3EDC40, 0xA3EDE80, 0xA3EE450, 0xA3EE5C0,
         0xA3EEC00, 0xA3EEEC0, 0xA3EF240, 0xA3EE040
@@ -257,7 +258,7 @@ int bm_map_at(struct BlockSpec *spec, uint64_t blk, uint64_t *out_blk) {
 /* Main mapping function: try each slot, find a free bootstrap window, execute bootstrap. */
 int bm_map(struct BlockSpec *spec, uint64_t *out_blk) {
     /* Wave player vtable address (RI_VT from viradio.c) - slot 0 entry point. */
-    const uint64_t vt_rva = 0xA395598u;
+    const uint64_t vt_rva = BM_VT_RVA;
     uint64_t vt_abs = 0;
     uint64_t old_entry = 0;
 

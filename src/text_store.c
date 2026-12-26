@@ -5,6 +5,7 @@
  */
 
 #include "text_store.h"
+#include "bindings.h"          /* 01.002.001 game-version bindings (PLAN 20 Step I.2a) */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -12,11 +13,6 @@
 #include <stdarg.h>
 
 /* RVAs (module-relative; read VA = base + rva) */
-#define TS_RVA_POOL      0xE76B238u  /* u64 ptr */
-#define TS_RVA_STRIDE    0xE76B240u  /* u32 */
-#define TS_RVA_COUNT     0xE76B244u  /* u32 */
-#define TS_RVA_BITMAP    0xE76B258u  /* u64 ptr */
-#define TS_RVA_VTABLE    0xA3B7D20u  /* text-object vtable */
 
 #define TS_MAX_COUNT     0x100000u
 #define TS_MAX_STRIDE    0x1000u
@@ -208,7 +204,6 @@ int ts_object_ok(const ts_ctx *c, uint64_t obj)
  * never changes lookup behaviour and runs at most once per process.
  * Remove together with ts_diag_set_log() once the station key is understood. */
 
-#define TS_DIAG_ALT_VTABLE 0xA7B7D20u  /* raw constant: TS_RVA_VTABLE = this - 0x400000 */
 #define TS_DIAG_LOG_CAP   96u          /* max set/group detail lines; counters keep going */
 
 static ts_diag_log_fn ts_diag_sink;

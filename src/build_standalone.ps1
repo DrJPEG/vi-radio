@@ -128,6 +128,7 @@ clang -target x86_64-sie-ps5 `
   -isystem "$env:PS5_PAYLOAD_SDK\target\include" `
   -fno-stack-protector -fno-plt -femulated-tls `
   -fvisibility-nodllstorageclass=default -O2 `
+  -I src/game/01.002.001 `
   -c -o $obj $src
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -146,6 +147,7 @@ clang -target x86_64-sie-ps5 `
   -isystem "$env:PS5_PAYLOAD_SDK\target\include" `
   -fno-stack-protector -fno-plt -femulated-tls `
   -fvisibility-nodllstorageclass=default -O2 `
+  -I src/game/01.002.001 `
   -c -o $obj3 $src3
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -155,6 +157,7 @@ clang -target x86_64-sie-ps5 `
   -isystem "$env:PS5_PAYLOAD_SDK\target\include" `
   -fno-stack-protector -fno-plt -femulated-tls `
   -fvisibility-nodllstorageclass=default -O2 `
+  -I src/game/01.002.001 `
   -c -o $obj4 $src4
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

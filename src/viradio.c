@@ -44,6 +44,7 @@
 #include "sig_table.h"
 #include "text_store.h"
 #include "version.h"                 /* VI_RADIO_VERSION / VI_RADIO_STEP (used by load_config's template too) */
+#include "bindings.h"                /* per-game-version bindings: src/game/01.002.001/bindings.h */
 
 /* Default VI icon / stock cover (128x128 RGBA) for the Custom radio wheel, used when a folder has no cover:
    each playlist gets its own hue-rotated variant of this image (stock_variant below).
@@ -2452,8 +2453,6 @@ static int64_t now_ms(void) {
    a live wave-player vtable slot-0 swap calls the game's libkernel mmap, then the slot is restored.
    Made once the game has finished starting (own_tick: timecycle modifier table loaded and stable, i.e. main menu).
    A payload sent again while the game runs finds the block and keeps it. */
-#define OWN_RVA   0xE880000u
-#define OWN_SZ    0x40000u
 static int g_own;                             /* 1 = the block is in this game process */
 static int g_own_pending;                     /* 1 = not made yet: own_tick waits for the game to finish starting */
 static int g_own_try;                         /* own-block mapping attempts so far (this game) */
@@ -2724,14 +2723,14 @@ static void rc_tick(void) {
     if (!g_own) { if (g_rc_state >= 0) { lg("Radio: own memory block not in the game: off this game"); g_rc_state = -1; } return; }
     if (g_rc_state < 0) return;
     uint64_t obj = 0; uint32_t count = 0, wheel = 0; uint64_t ped = 0;
-    rc_rd(g_base + 0xDCEC6C0u, &obj, 8);
+    rc_rd(g_base + RADIO_OBJECT, &obj, 8);
     if (obj) { rc_rd(obj + 0x840, &count, 4); rc_rd(obj + 0x964, &wheel, 4); }
     if (g_rc_state == 2) {                   /* re-run when the radio list was rebuilt without Custom */
         if (obj && count == 141 && wheel == 22) { lg("Radio: radio list rebuilt without Custom: setting it up again"); g_rc_state = 0; g_rc_stable = 0; }
         return;
     }
     if (g_rc_state == 0) {                   /* wait: radio list built and stable for 10 s (read only) */
-        rc_rd(g_base + 0xDCDBCB0u, &ped, 8);
+        rc_rd(g_base + PLAYER_PED, &ped, 8);
         /* inject mode: a game where Custom (the hidden station) is already unlocked has 23 wheel stations */
         if (!obj || count != 141 || (wheel != 22 && !(wheel == 23 && ri_wanted())) || !ped || obj != g_rc_obj) { g_rc_obj = obj; g_rc_stable = 0; return; }
         if (++g_rc_stable < 10) return;
@@ -2744,7 +2743,6 @@ static void rc_tick(void) {
 /* Radio combo (user 2026-12-01): while our music plays (D3 true), L3 + D-pad Right = next song, L3 + D-pad Left = previous
    song. Pad 0 = eboot + 0xE063630, held bits u32 +0x30: L3 0x200, Right 0x2000, Left 0x8000 (GYRO.md, console-verified).
    Polled every 50 ms by game_loop while playing; acts on the press edge. Read only. */
-#define PAD0_HELD 0xE063660u
 static uint32_t g_pad_last;
 /* R2 / L2 with the radio wheel open on Custom = next / previous song (the wheel's own L1 / R1 change station). From
    lowbit's viradio (PR #122, live-checked there): pad held R2 0x2, L2 0x1. Radio wheel open (issue #139, by lowbit, PR #174:
@@ -2753,7 +2751,6 @@ static uint32_t g_pad_last;
    highlighted: the wheel's newest entry is Custom's (wheel_custom_entry, below); and the radio is tuned to it:
    [radio+0xF68] == Custom, radio on (+0x1008 == 1) with a playing emitter (+0xF90), game not paused (0xADB71AD == 0).
    Press edge only; R2 / L2 (gas / brake in cars) do nothing outside that. Game-audio Custom only. */
-#define RVA_TIMEFLAGS 0xADB71ACu
 /* Radio wheel open (lowbit, PR #174, console 2026-12-04). Scripts register station callbacks on the radio with native
    0x6ACC3C0: radio object +0xD78 is their list (+0x10 u32 capacity, +0x14 u32 count, +0x18 entries), an entry is
    {vtable, +0x8 i32 kind (1), +0xC u32 script thread, +0x10 u32 function handle, +0x14 i32 registration id}. The radio
@@ -2764,11 +2761,6 @@ static uint32_t g_pad_last;
    at +0x15A8 + type * 0x40, the slot's low 56 bits point to the object) names a script delegate: +0x8 type descriptor
    0xA2AD150, +0x10 0, +0x18 u32 function reference = 0x0010A92E for the radio wheel. The registration id is remembered
    while the wheel stays open. Read only; any read that fails or does not fit = not the radio wheel. */
-#define RO_CALLBACKS  0xD88u                  /* radio object: station callback list, {u32 capacity, u32 count, u64 entries} */
-#define RW_CB_VT      0xA2EE5A8u              /* vtable of a callback entry */
-#define RW_CB_FN      0x0010A92Eu             /* function reference of the radio wheel script's station callback */
-#define SCR_HEAPS     0xABC28B8u              /* the three script heap contexts */
-#define SCR_DELEGATE  0xA2AD150u              /* type descriptor of a script delegate */
 static uint32_t g_rw_cb;                      /* registration id of the radio wheel's callback while it is open; 0 = closed */
 static uint32_t cb_function(uint32_t h) {     /* the script function a callback's handle runs; 0 = none / not read */
     uint64_t ctx[3] = {0}, slot = 0, d[4] = {0}; uint32_t heap = 0, idx = (h >> 4) & 0xFFFF;
@@ -2805,11 +2797,6 @@ static int g_rw_det;                          /* the one detection line was writ
    buckets of 0x210 B: 16 control bytes + 16 entries {u64 key, u32 cap, u32 count, u32 head, u32 pad, u64 ring of 24-B
    events}). Queue slot: +0 u32 key (+4 junk), +8 cap, +0xC count, +0x10 head (pop), +0x14 tail (push). Read only; any
    read failing or not sane = no events. */
-#define LV_EVENTS 0xE7688E0u
-#define LV_LISTEN 0x2C790E9Cull
-#define LV_SELECT 0x984750E7u
-#define LV_LIST   0x25F3C684u                    /* low half of the event's list value; the high half changes per launch (console 2026-12-03: 0x282C0DFC / lowbit 0x0D2342B2) */
-#define RW_TAB    0x77D5B725u                    /* the wheel's own list value for a tab event */
 typedef struct { uint64_t key; uint32_t cap, count, head, tail; uint64_t ring; } lv_q;
 typedef struct { uint32_t id, index; uint64_t list; uint32_t zero, arg; } lv_ev;
 static uint64_t lv_queue(lv_q *q) {             /* the wheel's station-selection queue; 0 = not found / not sane */
@@ -2830,7 +2817,7 @@ static uint64_t lv_queue(lv_q *q) {             /* the wheel's station-selection
 /* the wheel's station list; Custom's index or -1 */
 static int lv_stations(uint64_t *st, uint32_t *wheel) {
     uint64_t ro = 0; *wheel = 0;
-    if (rc_rd(g_base + 0xDCEC6C0u, &ro, 8) || !ro || rc_rd(ro + 0x964, wheel, 4) || *wheel < 2 || *wheel > 64 ||
+    if (rc_rd(g_base + RADIO_OBJECT, &ro, 8) || !ro || rc_rd(ro + 0x964, wheel, 4) || *wheel < 2 || *wheel > 64 ||
         rc_rd(ro + 0x40, st, *wheel * 8ull)) { *wheel = 0; return -1; }
     for (uint32_t i = 0; i < *wheel; i++) if (st[i] == g_ri_st) return (int)i;
     return -1;
@@ -2856,7 +2843,7 @@ static int wheel_custom_entry(void) {
 static int inject_active(void);               /* source-agnostic "our station is playing" signal; defined with the inject globals below */
 static int wheel_on_custom(void) {
     uint8_t tf[2] = {0}, on = 0; uint64_t ro = 0, cur = 0, em = 0;
-    if (!g_ri_st || rc_rd(g_base + RVA_TIMEFLAGS, tf, 2) || !(tf[0] & 0x04) || tf[1] || rc_rd(g_base + 0xDCEC6C0u, &ro, 8) || !ro ||
+    if (!g_ri_st || rc_rd(g_base + RVA_TIMEFLAGS, tf, 2) || !(tf[0] & 0x04) || tf[1] || rc_rd(g_base + RADIO_OBJECT, &ro, 8) || !ro ||
         !radio_wheel_open(ro)) { g_rw_entry = -1; g_rw_cb = 0; return 0; }
     int hl = wheel_custom_entry();            /* every poll while open: it follows the wheel's events */
     if (rc_rd(ro + 0xF68, &cur, 8) || rc_rd(ro + 0xF90, &em, 8) || rc_rd(ro + 0x1008, &on, 1)) return 0;
@@ -3244,11 +3231,6 @@ static void rc_pad(void) {
    target = its sound id (station +0x8, 52 live). No cloned station in this mode. */
 #include "ri_cave.h"
 #include "cover_worker_cave.h"
-#define RI_CAVE  0xE882800u     /* own memory block (was 0x8F6B9A0) */
-#define RI_ST    0xE884140u
-#define RI_VT    0xA395598u
-#define RI_GENF  0x6049F0u
-#define RI_MAGIC 0x53415249u   /* "IRAS": standalone-only; stock VI-Patch uses "IRAD" (0x44415249) so the two players cannot share a ring */
 static int g_ri;                              /* 0 not yet, 1 installed, -1 off / failed (this game) */
 static int g_ri_conflict_notified;            /* one notification per process, not once per game launch */
 static uint64_t g_ri_malloc;
@@ -3257,9 +3239,6 @@ static uint64_t g_ri_st;                      /* the unlocked hidden station (T2
 static uint64_t g_ri_iconkey;                 /* Custom's wheel icon key (the donor's), 0 = none */
 static int64_t g_hit_t; static uint32_t g_hit_last;   /* inject hits moved recently = our station is playing (any source) */
 static int inject_active(void) { return g_hit_t && now_ms() - g_hit_t < 1000; }
-#define RI_HASH 0xFD094486u
-#define RI_ICON_DONOR 0x914C61B6u                 /* hidden station whose wheel icon Custom borrows (lowbit's choice) */
-#define RI_FX_REF 0x0020283Cu                     /* the hidden station's effect reference (asset +0x2C), 01.002.001 */
 /* folders in Custom (issues #131 / #149): shared by rc_pad (L3 switches) and the folder code below */
 static int g_fic_n = 1, g_fic_i, g_fic_songs[FIC_MAX], g_fic_cover[FIC_MAX], g_fold, g_ip_pinned;  /* g_show_art is declared earlier with g_show_k */
 static uint64_t g_fic_img[FIC_MAX], g_fic_tex[FIC_MAX], g_fic_ui[FIC_MAX];   /* image, grcTexture, UI texture per folder */
@@ -3416,10 +3395,6 @@ static void ri_install(void) {
    "current track of a station" 0x1B482B0 answers NULL (no track) for Custom: 37-byte cave RI_BLANK (v2, blank2.asm) compares rdi with the
    unlocked station pointer (bss RI_BLANK_ST, written here) and otherwise chains to the notrack cave 0xE882170
    (Custom radio group: site 0x1B482B0 -> 0xE882170). All 19 callers handle NULL. */
-#define RI_BLANK    0xE882400u     /* own memory block (was 0x8F6AFE0) */
-#define RI_BLANK_ST 0xE8841B8u
-#define RI_BLANK_HOP 0xE882438u  /* v2 blank cave's 2nd ptr: live label hop station, 0 = none (blank2.asm) */
-#define NOTRACK_SITE 0x1B482B0u
 static const uint8_t RI_BLANK_CODE[37] = { 0x48, 0x8b, 0x05, 0xb1, 0x1d, 0x00, 0x00, 0x48, 0x39, 0xc7, 0x74, 0x11, 0x48, 0x8b, 0x05,
                                            0x25, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x08, 0x48, 0x39, 0xc7, 0x75, 0x03, 0x31,
                                            0xc0, 0xc3, 0xe9, 0x4b, 0xfd, 0xff, 0xff };
@@ -3475,10 +3450,6 @@ static void ri_song(void) {
    locked, hidden, or its +0x64C is 0.0. Cave RI_STAY turns its "leave" into "stay" for Custom's station
    (RI_BLANK_ST) and counts it at RI_STAY_CNT. Every other station gets the original answer. One 8-byte
    vtable write, refused when the slot holds anything else (other game build). */
-#define RI_STAY      0xE882500u
-#define RI_STAY_CNT  0xE882538u
-#define RI_STAY_SLOT 0xA350FC0u
-#define RI_STAY_ORIG 0x1715B40u
 static const uint8_t RI_STAY_CODE[50] = { 0x55, 0x48, 0x89, 0xE5, 0x53, 0x50, 0x48, 0x89, 0xF3, 0xE8, 0x32, 0x36, 0xE9, 0xF2, 0x84, 0xC0, 0x74, 0x19, 0x48, 0x8B, 0x0D, 0x9F, 0x1C, 0x00, 0x00, 0x48, 0x85, 0xC9, 0x74, 0x0D, 0x48, 0x39, 0xCB, 0x75, 0x08, 0xFF, 0x05, 0x0F, 0x00, 0x00, 0x00, 0x31, 0xC0, 0x48, 0x83, 0xC4, 0x08, 0x5B, 0x5D, 0xC3 };
 static int g_ri_stay;                         /* stay cave: 0 not yet, 1 in, -1 off (this game) */
 static void ri_stay(void) {
@@ -3510,11 +3481,6 @@ static void ri_stay(void) {
    First wheel view: the object has been at VA 0x80616726D10 on every launch (lowbit); while the capture waits, it is
    checked (class + the rest of "Thrillbilly Mud Club Radio") and filled into the capture slot, so rc_cap_poll finishes
    before anyone opens the wheel. Not that object: the capture waits for the wheel as before. */
-#define RI_STG     0xE884000u                    /* song name, written by vi-radio-pl.elf */
-#define RI_LBL_A   0xE884400u
-#define RI_LBL_B   0xE884500u
-#define RI_LBL_N   0x100u
-#define RI_LBL_OBJ 0x80616726D10ull
 static uint64_t g_lbl_obj, g_lbl_orig; static char g_lbl_last[RI_LBL_N]; static int g_lbl_on;
 /* PR #215: label re-arm machinery */
 static uint64_t g_lbl_good, g_lbl_lost;
@@ -3565,7 +3531,7 @@ static uint64_t ri_find_name_object(void) {
     if (!g_base) return 0;
     uint64_t obj = RI_LBL_OBJ, vt = 0;
     if (rc_rd(obj, &vt, 8)) return 0;
-    if (vt != g_base + 0xA7B7D20u - 0x400000u) return 0;
+    if (vt != g_base + TEXT_VTABLE_RVA) return 0;
     return obj;
 }
 
@@ -3576,7 +3542,7 @@ static void ri_label(void) {
 
     uint64_t vt = 0, str = 0, a = g_base + RI_LBL_A, b = g_base + RI_LBL_B;
     if (rc_rd(obj, &vt, 8)) { ri_label_lost(obj, "is gone (unreadable): the game rebuilt its text"); return; }
-    if (vt != g_base + 0xA7B7D20u - 0x400000u || rc_rd(obj + 8, &str, 8) || !str) { ri_label_lost(obj, "is no text object any more: the game rebuilt its text"); return; }
+    if (vt != g_base + TEXT_VTABLE_RVA || rc_rd(obj + 8, &str, 8) || !str) { ri_label_lost(obj, "is no text object any more: the game rebuilt its text"); return; }
     int mine = str == a || str == b;
     if (obj != g_lbl_obj) { g_lbl_obj = obj; g_lbl_orig = 0; g_lbl_last[0] = 0; }
     if (!mine) {   /* take the object only while it still holds the hidden station's own name: if the game reused it for
@@ -3598,7 +3564,7 @@ static void ri_label(void) {
     ri_label_fine(obj);                          /* the label works with this object (PR #215) */
     /* radio on (any station, like the game's stations) held 0.5 s, and a song name from the player */
     uint64_t ro = 0; uint8_t on = 0; char song[128] = {0}, t[RI_LBL_N], now[RI_LBL_N];
-    rc_rd(g_base + 0xDCEC6C0u, &ro, 8); if (ro) rc_rd(ro + 0x1008, &on, 1);
+    rc_rd(g_base + RADIO_OBJECT, &ro, 8); if (ro) rc_rd(ro + 0x1008, &on, 1);
     int active = on == 1 || inject_active();       /* source-agnostic: car, stereo, headphones */
     static int seen; static int64_t seen_t;
     if (active != seen) { seen = active; seen_t = now_ms(); }
@@ -3643,7 +3609,6 @@ static void ri_label(void) {
    RS.target. Used by the live label hop (the neighbour plays our song during the hop = no blip of its own music) and by
    the folder stations. A local copy; written whole when it changes and checked again every second (the own block is
    new at every game start). */
-#define RI_BM 0xE882C00u
 static uint8_t g_rbm[128]; static int g_rbm_dirty = 1; static int64_t g_rbm_chk;
 static void rbm_set(uint32_t id, int on) {
     if (id >= 1024) return;
@@ -3676,7 +3641,7 @@ static void lv_unmute_tick(void) {      /* 1.5 s after the hop ended; at once wh
     int64_t now = now_ms();
     if (!g_lv_mute_end) g_lv_mute_end = now + 1500;
     uint64_t ro = 0, c = 0; uint16_t id = 0xFFFF;
-    if (!rc_rd(g_base + 0xDCEC6C0u, &ro, 8) && ro && !rc_rd(ro + 0xF68, &c, 8) && c && !rc_rd(c + 8, &id, 2) && id == g_lv_mute) g_lv_mute_end = now;
+    if (!rc_rd(g_base + RADIO_OBJECT, &ro, 8) && ro && !rc_rd(ro + 0xF68, &c, 8) && c && !rc_rd(c + 8, &id, 2) && id == g_lv_mute) g_lv_mute_end = now;
     if (now < g_lv_mute_end) return;
     rbm_set(g_lv_mute, 0); g_lv_mute = 0xFFFF; rbm_sync();
     if (g_lv_blankhop) { uint64_t z = 0; if (!phys_rw(g_base + RI_BLANK_HOP, &z, 8, 1)) g_lv_blankhop = 0; }   /* its song line back */
@@ -3692,7 +3657,6 @@ static void lv_unmute_tick(void) {      /* 1.5 s after the hop ended; at once wh
    served in 2 s is taken back out, never left to fire later. Verify: radio on the station of the wheel's last own
    event; still wrong = off for this game. At most one hop per label text, 0.7 s apart; 2 failures = off for this
    game; any read failing = nothing written. */
-#define LV_PAD_RX 0xE063670u                      /* pad 0 +0x40 RX, +0x44 RY floats (GYRO-SYSTEM.md; right stick verified) */
 static int g_lv_cfg = -1, g_lv_off;              /* vi-radio.txt live_label (read once per game); 1 = off for this game */
 static struct {
     int stage, fails, heal; int64_t t, open_t, pad_t, q_t, last_hop;
@@ -3724,7 +3688,7 @@ static int lv_last_sel(const lv_q *q, lv_ev *out) {
     }
     return -1;
 }
-static uint64_t lv_cur(void) { uint64_t ro = 0, c = 0; if (rc_rd(g_base + 0xDCEC6C0u, &ro, 8) || !ro || rc_rd(ro + 0xF68, &c, 8)) return 0; return c; }
+static uint64_t lv_cur(void) { uint64_t ro = 0, c = 0; if (rc_rd(g_base + RADIO_OBJECT, &ro, 8) || !ro || rc_rd(ro + 0xF68, &c, 8)) return 0; return c; }
 /* one event into the EMPTY queue at head: 0 = ours is in (pending or taken), -1 = nothing done, -2 = the wheel pushed too */
 static int lv_put(uint32_t index, uint32_t head, uint32_t cap) {
     lv_q q; uint64_t e = lv_queue(&q);
@@ -3879,10 +3843,6 @@ static void lv_tick(void) {
    - Cover worker runs in own block 0xE880010/0xE885000, driven by the payload
    - Pixels written directly, texture made via helper thread in own block */
 #include "iconpick2.h"                      /* IP2_CAVE_LEN / IP2_CAVE_HEX (runs/iconhold, check_iconpick2.py ALL OK) */
-#define RI_HAL_A    0xAF8D9F0u                 /* bss pointers to the two UI HALs; HAL +0x9E80 = texture manager */
-#define RI_HAL_B    0xAF8D9F8u
-#define RI_TM_VT    0xA3E59A8u                 /* texture manager vtable (RVA) */
-#define RI_TEX_VT   0xA3E5C50u                 /* UI texture vtable (RVA; VA 0xA7E5C50) */
 static int g_ic;                              /* 0 idle, 1 worker request pending, 2 all folders built, -1 off */
 static int64_t g_ic_t;
 static uint64_t g_ic_tex, g_ic_orig, g_ic_slot, g_ic_img;
@@ -3891,15 +3851,15 @@ static const uint8_t IC_NAMES_JMP[8] = { 0xe9, 0xbb, 0x9e, 0x91, 0x0c, 0x90, 0x9
 static uint64_t icon_row_slot(uint64_t key) {
     uint8_t fast = 0; uint64_t arr = 0, tab = 0, page = 0, base = 0; uint16_t n = 0, idx = 0, b2[2];
     uint32_t i0 = (uint32_t)(key & 0xFFF);
-    if (phys_rw(g_base + 0xE377BF8u, &fast, 1, 0) || !fast) return 0;
-    if (phys_rw(g_base + 0xE379C10u + i0 * 8ull, &arr, 8, 0) || !arr || phys_rw(g_base + 0xE377C00u + i0 * 2ull, &n, 2, 0) || !n || n > 4096) return 0;
+    if (phys_rw(g_base + ICON_FAST, &fast, 1, 0) || !fast) return 0;
+    if (phys_rw(g_base + ICON_BUCKETS + i0 * 8ull, &arr, 8, 0) || !arr || phys_rw(g_base + ICON_COUNTS + i0 * 2ull, &n, 2, 0) || !n || n > 4096) return 0;
     static uint64_t e[4096];
     if (rc_rd(arr, e, n * 8ull)) return 0;
     uint64_t want = key >> 23, mask = (1ull << 41) - 1, hit = 0;
     for (int i = 0; i < n && !hit; i++) if ((e[i] & mask) == want) hit = e[i];
-    if (!hit || phys_rw(g_base + 0xE376C00u + ((hit >> 41) & 0xFF) * 8ull, &page, 8, 0) || !page || rc_rd(page, &base, 8) || !base) return 0;
+    if (!hit || phys_rw(g_base + ICON_PAGES + ((hit >> 41) & 0xFF) * 8ull, &page, 8, 0) || !page || rc_rd(page, &base, 8) || !base) return 0;
     uint64_t obj = base + ((hit >> 49) << 3);
-    if (rc_rd(obj + 6, &idx, 2) || phys_rw(g_base + 0xE76F230u, &tab, 8, 0) || !tab) return 0;
+    if (rc_rd(obj + 6, &idx, 2) || phys_rw(g_base + ICON_SLOTS, &tab, 8, 0) || !tab) return 0;
     uint64_t slot = tab + ((uint64_t)idx << 4);
     if (rc_rd(slot + 0xC, &b2[0], 1) || rc_rd(slot + 0xE, &b2[1], 1)) return 0;
     if (!(b2[0] & 0xFF) || !(b2[1] & 0xFF)) return 0;
@@ -4134,15 +4094,6 @@ static void ic_follow(void) {
    (+1 at [img+8]); each grcTexture gets +1 at [grc+0x46] before it is published. Nothing of ours is ever put into
    game-owned memory; folders = one fixed entry per folder, switching = one 8-byte store. */
 /* iconpick2.h (IP2_CAVE_LEN / IP2_CAVE_HEX) is included with the other radio includes above. */
-#define IP_CAVE    0xE882D00u
-#define IP_KEY     (IP_CAVE + 0x80)         /* u64 Custom's icon key (donor) */
-#define IP_CUR     (IP_CAVE + 0x88)         /* u64 address of the entry handed out, 0 = off (game's own texture) */
-#define IP_SEEN    (IP_CAVE + 0x90)         /* u32 seen | used | calls | refused (game writes) */
-#define IP_LAST    (IP_CAVE + 0xA0)         /* u64 last key (game writes) */
-#define IP_PINNED  (IP_CAVE + 0xA8)         /* u64 folder 0 grc after its pin (payload only) */
-#define IP_ENT(k)  (IP_CAVE + 0xC0 + (k) * 0x18)   /* {u64 grc, u64 img, u64 uitex}: written once, then read-only */
-#define IP_SIZE    0x240
-#define IP_SITE    0x2402FB0u
 static const uint8_t IP_SITE_ORIG[8] = { 0x48, 0x8b, 0x31, 0x48, 0x85, 0xf6, 0x74, 0x28 };
 static const uint8_t IP_SITE_NEW[8]  = { 0xe9, 0x4b, 0xfd, 0x47, 0x0c, 0x90, 0x90, 0x90 };   /* jmp 0xE882D00; nop x3 */
 static int g_ip, g_ip_rebuilds;             /* g_ip: 0 not yet, 1 hooked (cur 0), 2 ours in use, -1 off */
@@ -4296,7 +4247,6 @@ static void ip_tick(void) {                 /* every 250 ms (ri_tick) */
    writes +0x64C only from an audio controller tied to one named station; the hidden station Custom
    reuses has one, and after it stops the value stays 0.0. Since the stay cave the car no longer
    leaves at 0.0, so this repair only keeps Custom's value at the 1.0 every other station has. */
-#define ST_PLAYABLE 0x64Cu
 static int64_t g_kp_logged; static uint32_t g_kp_repairs;   /* per game */
 static void ri_keep_playable(void) {
     static const float one = 1.0f;
@@ -4356,15 +4306,15 @@ static int ri_tick(void) {
             diag_next = now_ms() + 1000;
             uint8_t radio_on = 0;
             uint64_t ro = 0;
-            rc_rd(g_base + 0xDCEC6C0u, &ro, 8);
+            rc_rd(g_base + RADIO_OBJECT, &ro, 8);
             if (ro) rc_rd(ro + 0x1008, &radio_on, 1);
             char song[65] = {0};
             phys_rw(g_base + RI_STG, song, 64, 0);
             /* wheel_on_custom breakdown */
             uint32_t ms = 0; uint8_t tf[2] = {0}; int64_t now = now_ms();
             static uint32_t ms0; static int64_t t0; static float rate = 1;
-            rc_rd(g_base + 0xAD9857Cu, &ms, 4);
-            rc_rd(g_base + 0xADB71ACu, tf, 2);
+            rc_rd(g_base + RVA_GAME_MS, &ms, 4);
+            rc_rd(g_base + RVA_TIMEFLAGS, tf, 2);
             if (!t0 || now - t0 >= 250) { if (t0 && now > t0) rate = (float)(uint32_t)(ms - ms0) / (float)(now - t0); t0 = now; ms0 = ms; }
             uint64_t cur = 0, em = 0;
             if (ro) { rc_rd(ro + 0xF68, &cur, 8); rc_rd(ro + 0xF90, &em, 8); }
@@ -4392,7 +4342,7 @@ static void own_tick(void) {
     static int last_n = -1;
     if (!g_own_pending) { last_n = -1; return; }
     uint16_t n = 0;
-    if (phys_rw(g_base + 0xD797178u, &n, 2, 0)) n = 0;
+    if (phys_rw(g_base + RVA_GAME_READY, &n, 2, 0)) n = 0;
     if (n <= 0 || n != last_n) { last_n = n; return; }
     if (g_own_next_t && now_ms() < g_own_next_t) return;   /* wait out the backoff between tries */
     int r = own_ensure(g_pid, g_base);
@@ -4427,17 +4377,9 @@ static void own_tick(void) {
 /* Cover worker control block (P3-B step 5.2a + 5.2b fix) -- own block 0xE880010
  * struct CW { u8 spawned; u8 alive; u16 _pad; u32 heartbeat; u64 pthread_create; u64 worker_entry; u64 sleep_fn; u64 _reserved; }
  * Control block at CW_BASE (0xE880010), worker entry code at CW_BASE + 0x28 (after 40-byte control block) */
-#define CW_BASE 0xE880010u
-#define CW_WORKER_ENTRY_OFF 0x28u
-
 /* Cover worker request block (P3-B step 5.2b) -- own block 0xE885000
  * struct CW_REQ { u8 req, done; u16 folder; u32 _pad; u64 factory_addr, gettex_addr, tm, img, tex; u8 pixels[65536]; }
  * Request block at CW_REQ_BASE (0xE885000), pixel buffer follows header (64 B header + 65536 B pixels = 65600 B total) */
-#define CW_REQ_BASE 0xE885000u
-#define CW_REQ_PIXELS_OFF 0x30u
-#define CW_REQ_SIZE (0x30 + 128 * 128 * 4)
-#define FACTORY_RVA 0x8EE1900u   /* RawImage::Create */
-#define GETTEX_RVA  0x8EF1290u   /* GetTexture */
 static void cw_write_control_block(pid_t pid, uint64_t base) {
     uint64_t pc = ic_pthread_create();
     uint64_t sleep_fn = ic_usleep();

@@ -6,20 +6,15 @@
 #include <sys/types.h>
 #include <time.h>
 #include <sys/mman.h>
+#include "bindings.h"          /* 01.002.001 game-version bindings (PLAN 20 Step I.2a) */
 
 /* Our own block tag: "VRBLOCK1" + the block's own address (at block+0x3F000).
  * This replaces the old page-walk presence check with a verifiable marker. */
 #define BM_TAG       "VRBLOCK1"
-#define BM_TAG_OFF   0x3F000u
 
 /* Block size and slot bases (Radio 305 style: alignUp(bssEnd,0x40000)+0x80000+i*0x40000).
- * For bss_end 0xE7C54E8 -> 0xE880000, 0xE8C0000, 0xE900000, 0xE940000. */
-#define BM_SLOT_SZ   0x40000u
-#define BM_NUM_SLOTS 4
-#define BM_BASE_0    0xE880000u
-#define BM_BASE_1    0xE8C0000u
-#define BM_BASE_2    0xE900000u
-#define BM_BASE_3    0xE940000u
+ * For bss_end 0xE7C54E8 -> 0xE880000, 0xE8C0000, 0xE900000, 0xE940000.
+ * BM_SLOT_SZ / BM_NUM_SLOTS / BM_BASE_0..3 are named in bindings.h. */
 
 /* Candidate bootstrap windows (256 B each, must be all-zero before use).
  * Order per Radio 305 native_sink.hpp gapFor/resolve:
@@ -31,12 +26,9 @@
  *      0xA3EDC40, 0xA3EDE80, 0xA3EE450, 0xA3EE5C0, 0xA3EEC00, 0xA3EEEC0, 0xA3EF240, 0xA3EE040
  *   3) Remaining shared bss-tail windows (those not tried in step 1). */
 
-/* bss_end for the audited 01.002.001 image. */
-#define BM_BSS_END   0xE7C54E8u  // caves:ignore
+/* bss_end for the audited 01.002.001 image (BM_BSS_END, in bindings.h). */
 
-/* GOT addresses that must match for RELRO fallbacks to be enabled. */
-#define BM_GOT_MPROTECT 0xA3EA9A8u
-#define BM_GOT_ERROR    0xA3EA5F0u
+/* GOT addresses that must match for RELRO fallbacks to be enabled (BM_GOT_MPROTECT / BM_GOT_ERROR, in bindings.h). */
 
 /* Bootstrap window size. */
 #define BM_WINDOW_SZ 256
