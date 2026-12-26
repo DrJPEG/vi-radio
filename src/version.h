@@ -4,9 +4,13 @@
  *   Suffix -dev for in-progress builds; -beta reserved for the pre-release just before 1.0.
  *   Unproven/P5 work uses the next minor (0.7.0) while 0.6.0 remains the verified P4 baseline.
  *   Last shipped release was v0.2.0-beta.
- *   Current values (v1.0.0 release): VI_RADIO_VERSION "1.0.0", VI_RADIO_STEP "v1.0.0 release"
- *   0.7.0-dev is the last verified baseline (its source is tagged v0.7.0-dev-verified).
+ *   Shipped history stays as-is: 0.x and 1.0.0 remain the released versions.
+ *   The dual-version line (game 01.002.001 + 01.003.001, PLAN.md §20) is v1.1.0:
+ *     one feature codebase with per-version hook/site bindings; the same ELF
+ *     detects the game version at startup and runs the matching core.
+ *   Current values (v1.1.0-dev): VI_RADIO_VERSION "1.1.0-dev",
+ *   VI_RADIO_STEP "I.2b dual-version skeleton".
  */
 #pragma once
-#define VI_RADIO_VERSION "1.0.0"
-#define VI_RADIO_STEP    "v1.0.0 release"
+#define VI_RADIO_VERSION "1.1.0-dev"
+#define VI_RADIO_STEP    "I.2b dual-version skeleton"
