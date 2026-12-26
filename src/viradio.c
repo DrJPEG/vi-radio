@@ -44,6 +44,7 @@
 #include "sig_table.h"
 #include "text_store.h"
 #include "version.h"                 /* VI_RADIO_VERSION / VI_RADIO_STEP (used by load_config's template too) */
+#include "version_id.h"              /* GTA VI version detection (01.003.001 left alone, additive) */
 #include "bindings.h"                /* per-game-version bindings: src/game/01.002.001/bindings.h */
 
 /* Default VI icon / stock cover (128x128 RGBA) for the Custom radio wheel, used when a folder has no cover:
@@ -2231,6 +2232,9 @@ static sig_table g_sig_tab;
 static int g_sig_state = SIG_STATE_NONE;   /* 0 none, 1 ok, 2 drift, 3 parse */
 static int g_sig_checks, g_sig_passed;
 static int sig_read_game(void *ctx, uint64_t va, void *buf, size_t len) { (void)ctx; return phys_rw(va, buf, len, 0); }
+
+/* version_id read callback: plain read (wr=0) of live game memory via phys_rw */
+static int vid_read_game(uint64_t va, void *buf, size_t len) { return phys_rw(va, buf, len, 0); }
 static void sig_log_line(const char *line) { lg("%s", line); }
 static char *sig_read_file(const char *path) {
     FILE *f = fopen(path, "rb"); long n; char *b;
@@ -4660,6 +4664,17 @@ static uint64_t patch_game(pid_t pid) {
     /* R0: evaluate signatures now that the game is up (its pages are readable). Never write before this gate;
        radio_wanted() then keeps own_tick from applying the radio set on a drift/parse. */
     sig_load(base);
+
+    /* GTA VI version detection (additive): 01.003.001 is detected and left
+       alone; 01.002.001 and unknown fall through to today's behavior. */
+    int v = vid_identify(base, vid_read_game);
+    if (v == VID_01003001) {
+        lg("GTA VI 01.003.001 detected: this build supports 01.002.001 only, so nothing was changed");
+        notify("this GTA VI is version 01.003.001: this VI-Radio build supports 01.002.001 only, so nothing was changed.");
+        return base;
+    }
+    if (v == VID_01002001) lg("GTA VI 01.002.001 detected");
+
     if (g_sig_state == SIG_STATE_DRIFT || g_sig_state == SIG_STATE_PARSE) {
         lg("sig: version drift: radio off, no writes");
         notify("off for this game version (signature %d/%d) - see /data/vi-radio/radio.log", g_sig_passed, g_sig_checks);

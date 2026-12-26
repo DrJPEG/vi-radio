@@ -30,6 +30,8 @@ $src5 = Join-Path $srcDir 'common.c'
 $obj5 = Join-Path $rootDir 'vi-radio-common.o'
 $src6 = Join-Path $srcDir 'own_bootstrap.c'
 $obj6 = Join-Path $rootDir 'vi-radio-bootstrap.o'
+$src7 = Join-Path $srcDir 'version_id.c'
+$obj7 = Join-Path $rootDir 'vi-radio-versionid.o'
 
 $py = 'C:\Python312\python.exe'
 if (-not (Test-Path $py)) { $py = 'python' }
@@ -180,6 +182,15 @@ clang -target x86_64-sie-ps5 `
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+clang -target x86_64-sie-ps5 `
+  -isysroot $env:PS5_PAYLOAD_SDK `
+  -isystem "$env:PS5_PAYLOAD_SDK\target\include" `
+  -fno-stack-protector -fno-plt -femulated-tls `
+  -fvisibility-nodllstorageclass=default -O2 `
+  -c -o $obj7 $src7
+
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 # Link
 ld.lld.exe -m elf_x86_64_fbsd --sysroot="$env:PS5_PAYLOAD_SDK" `
   -pie --eh-frame-hdr --hash-style=sysv --build-id=uuid `
@@ -187,7 +198,7 @@ ld.lld.exe -m elf_x86_64_fbsd --sysroot="$env:PS5_PAYLOAD_SDK" `
   -z rodynamic -z common-page-size=0x4000 -z max-page-size=0x4000 `
   --default-script main.script -o $out `
   -L "$env:PS5_PAYLOAD_SDK\target\lib" `
-  -l:crt1.o -l:crti.o -l:crtbegin.o $obj $obj2 $obj3 $obj4 $obj5 $obj6 `
+  -l:crt1.o -l:crti.o -l:crtbegin.o $obj $obj2 $obj3 $obj4 $obj5 $obj6 $obj7 `
   -lc -lkernel_web -lSceLibcInternal -lSceNet `
   -lc_stub_weak -lkernel_stub_weak -l:crtend.o -l:crtn.o
 
