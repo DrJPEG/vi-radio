@@ -81,6 +81,23 @@ def read_c_array(path, name):
 
 VIPATCH = os.path.join(HERE, "viradio.c")
 
+
+def bindings_defines(game_version):
+    """Return {NAME: int} from src/game/<ver>/bindings.h."""
+    path = os.path.join(HERE, "game", game_version, "bindings.h")
+    if not os.path.exists(path):
+        raise RuntimeError(f"bindings.h not found for game version {game_version}: {path}")
+    txt = open(path, encoding="ascii").read()
+    return {name: int(val, 16) for name, val in
+            re.findall(r'^\s*#\s*define\s+([A-Za-z_]\w*)\s+(0x[0-9a-fA-F]+)[uUlL]*\b', txt, re.M)}
+
+
+# Game-side targets embedded in the generated ri_cave.h (AUDG, OUTG, GENF).
+GAMEVER_RI_CAVE_TARGETS = {
+    "01.002.001": {0x6049F0, 0xE7BB860, 0xDD42B98},
+    "01.003.001": {0x5CC5E0, 0xE6D7F80, 0xDC5F198},
+}
+
 BLOBS = [
     # generated hex blobs
     ("ri_cave.h RI_CAVE_HEX", 0xE882800, "block",
@@ -222,30 +239,38 @@ def scan_reference_invariant(errors):
 
 
 # ----------------------------------------------------------------------------- sig table
-def _expected_replacements():
+def _expected_replacements(game_version):
     """rva -> new-hex for every patch blob (patches.h) plus IP_SITE_NEW (viradio.c)."""
+    defines = bindings_defines(game_version)
     m = {}
     txt = open(os.path.join(HERE, "patches.h"), encoding="utf-8").read()
-    for a, new_ in re.findall(r'\{\s*(0x[0-9a-fA-F]+)\s*,\s*\d+\s*,\s*"[0-9a-fA-F]*"\s*,\s*"([0-9a-fA-F]+)"\s*\}', txt):
-        m[int(a, 16)] = new_.lower()
+    for a, new_ in re.findall(r'\{\s*(0x[0-9a-fA-F]+|[A-Za-z_]\w*)\s*,\s*\d+\s*,\s*"[0-9a-fA-F]*"\s*,\s*"([0-9a-fA-F]+)"\s*\}', txt):
+        if a.lower().startswith("0x"):
+            rva = int(a, 16)
+        elif a in defines:
+            rva = defines[a]
+        else:
+            raise RuntimeError(f"patches.h: unresolved address symbol {a!r} (not in bindings.h)")
+        m[rva] = new_.lower()
     vp = open(os.path.join(HERE, "viradio.c"), encoding="latin-1").read()
     mm = re.search(r"IP_SITE_NEW\[8\]\s*=\s*\{([^}]*)\}", vp)
     if mm:
-        m[0x2402FB0] = "".join("%02x" % int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", mm.group(1)))
+        m[defines.get("IP_SITE", 0x2402FB0)] = "".join("%02x" % int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", mm.group(1)))
     return m
 
 
-def scan_sigs(errors):
+def scan_sigs(errors, game_version):
     """A sig check's 'ours' alternative must equal the payload's actual replacement bytes
     (so it can't encode a stale OLD-block target), and any encoded jmp must not land in
-    the OLD block."""
-    path = os.path.join(HERE, "sigs", "PPSA38500-01.002.001.txt")
+    the OLD block. Only entries that carry an alternative ('|') are checked; the
+    01.003.001 table holds original-only values until its patch bytes are assembled."""
+    path = os.path.join(HERE, "sigs", "PPSA38500-%s.txt" % game_version)
     if not os.path.exists(path):
         return
-    repl = _expected_replacements()
+    repl = _expected_replacements(game_version)
     for ln, line in enumerate(open(path, encoding="utf-8"), 1):
         m = re.match(r"\s*(check8|check)\.(0x[0-9a-fA-F]+)\s*=\s*([0-9a-fA-Fx|]+)\s*$", line)
-        if not m:
+        if not m or "|" not in m.group(3):
             continue
         kind, rva, ours = m.group(1), int(m.group(2), 16), m.group(3).split("|")[-1]
         want_hex = repl.get(rva)
@@ -282,7 +307,7 @@ def scan_patches(errors):
     txt = open(path, encoding="utf-8").read()
     for ln, line in enumerate(txt.splitlines(), 1):
         for _a, _l, _o, new_ in re.findall(
-                r'\{\s*(0x[0-9a-fA-F]+)\s*,\s*(\d+)\s*,\s*"([0-9a-fA-F]*)"\s*,\s*"([0-9a-fA-F]*)"\s*\}', line):
+                r'\{\s*(0x[0-9a-fA-F]+|[A-Za-z_]\w*)\s*,\s*(\d+)\s*,\s*"([0-9a-fA-F]*)"\s*,\s*"([0-9a-fA-F]*)"\s*\}', line):
             data = bytes.fromhex(new_)
             for off in range(len(data) - 7):
                 v = int.from_bytes(data[off:off + 8], "little")
@@ -328,17 +353,29 @@ def scan_ld(errors):
 
 
 def main():
+    game_version = "01.002.001"
+    args = sys.argv[1:]
+    for i, a in enumerate(args):
+        if a == "--game-version" and i + 1 < len(args):
+            game_version = args[i + 1]
+    if game_version not in GAMEVER_RI_CAVE_TARGETS:
+        print(f"FAIL: unknown game version {game_version}", file=sys.stderr)
+        return 1
     errors = []
     BLOBS[-1] = ("own_bootstrap.c BM_BOOTSTRAP", None, "data", load_bootstrap(), set())
-    for name, base, side, data, allow in BLOBS:
+    # Version-dependent game targets of the generated ri_cave.h.
+    blobs = [(name, base, side, data,
+              GAMEVER_RI_CAVE_TARGETS[game_version] if name.startswith("ri_cave.h") else allow)
+             for name, base, side, data, allow in BLOBS]
+    for name, base, side, data, allow in blobs:
         scan_blob(name, base, side, data, allow, errors)
     scan_patches(errors)
     scan_ld(errors)
     scan_literals(errors)
     scan_reference_invariant(errors)
-    scan_sigs(errors)
+    scan_sigs(errors, game_version)
 
-    print("Whole-payload own-block reference check:")
+    print(f"Whole-payload own-block reference check ({game_version}):")
     if errors:
         for e in errors:
             print(f"  ERROR: {e}", file=sys.stderr)

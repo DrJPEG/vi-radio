@@ -8,9 +8,12 @@
 #
 # Usage (from anywhere; paths resolve from $PSScriptRoot, no hardcoded drives):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build_all.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File build_all.ps1 -GameVersion 01.003.001
 #
 # Each phase runs as its own PowerShell process so a child script's `exit`
 # cannot kill this runner and cwd/env state stays isolated per phase.
+
+param([string]$GameVersion = '01.002.001')
 
 $ErrorActionPreference = 'Stop'
 
@@ -37,7 +40,7 @@ function Write-Section {
 # Run one build phase in a child PowerShell process; abort with its exit code
 # on failure. Working directory is forced to the project root.
 function Invoke-Phase {
-    param([string]$Name, [string]$Script)
+    param([string]$Name, [string]$Script, [string[]]$ExtraArgs = @())
 
     Write-Section $Name
     if (-not (Test-Path $Script)) {
@@ -47,7 +50,7 @@ function Invoke-Phase {
 
     Push-Location $root
     try {
-        & $psExe -NoProfile -ExecutionPolicy Bypass -File $Script
+        & $psExe -NoProfile -ExecutionPolicy Bypass -File $Script @ExtraArgs
         $code = $LASTEXITCODE
     }
     finally {
@@ -84,21 +87,41 @@ function Show-Hash {
 Invoke-Phase 'Step 1/3: build player ELF (src\radio\vi-radio-pl.elf)' $playerScript
 
 # ---- Step 2: outer payload (regenerates vi_radio_elf.h + verifiers) ---------
-Invoke-Phase 'Step 2/3: build outer payload (regenerates vi_radio_elf.h)' $standaloneScript
+Invoke-Phase 'Step 2/3: build outer payload (regenerates vi_radio_elf.h)' $standaloneScript -ExtraArgs @('-GameVersion', $GameVersion)
 
 # ---- Step 3: artifact hashes ------------------------------------------------
 Write-Section 'Step 3/3: artifact hashes (SHA256)'
 
-# Newest outer payload built by step 2 (vi-radio-v<ver>.elf in the project root).
-$outerElf = Get-ChildItem -Path $root -Filter 'vi-radio-v*.elf' -File |
-    Sort-Object LastWriteTime -Descending |
-    Select-Object -First 1
+# Outer payload built by step 2 for the selected game version (vi-radio-v<ver>.elf
+# for 01.002.001, vi-radio-v<ver>-<GameVersion>.elf for other versions).
+$viRadioVersion = $null
+$versionH = Join-Path $root 'src\version.h'
+if (Test-Path $versionH) {
+    $vc = Get-Content $versionH -Raw
+    if ($vc -match '#define\s+VI_RADIO_VERSION\s+"([^"]+)"') { $viRadioVersion = $matches[1] }
+}
+$outerElfPath = $null
+if ($viRadioVersion) {
+    if ($GameVersion -eq '01.002.001') {
+        $outerName = "vi-radio-v$viRadioVersion.elf"
+    } else {
+        $outerName = "vi-radio-v$viRadioVersion-$GameVersion.elf"
+    }
+    $outerCand = Join-Path $root $outerName
+    if (Test-Path $outerCand) { $outerElfPath = $outerCand }
+}
+if (-not $outerElfPath) {
+    $outerElf = Get-ChildItem -Path $root -Filter 'vi-radio-v*.elf' -File |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+    if ($outerElf) { $outerElfPath = $outerElf.FullName }
+}
 
 $ok = $true
 $ok = (Show-Hash 'player ELF (embedded into the outer payload)' $playerElf) -and $ok
 $ok = (Show-Hash 'generated header (src\vi_radio_elf.h)' $radioElfHeader) -and $ok
-if ($outerElf) {
-    $ok = (Show-Hash 'outer payload (newest vi-radio-v*.elf)' $outerElf.FullName) -and $ok
+if ($outerElfPath) {
+    $ok = (Show-Hash 'outer payload (vi-radio-v*.elf)' $outerElfPath) -and $ok
 } else {
     Write-Host '  [MISSING] outer payload: no vi-radio-v*.elf found in project root'
     $ok = $false

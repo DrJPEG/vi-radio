@@ -2118,7 +2118,7 @@ int bm_protect_rwx(pid_t pid, uint64_t addr, uint64_t len);
 #define RADIO_MENU 0
 #endif
 
-#define GAME_VERSION "01.002.001"   /* signature table / live checks */
+/* GAME_VERSION comes from build.h (per game version) */
 #define DIR_      "/data/vi-radio"
 #define LOGDIR_   "/data/vi-radio"   /* our log only; stock VI-Patch keeps /data/vi-patch/payload.log */
 #define TITLE     "PPSA38500"
@@ -3456,7 +3456,7 @@ static void ri_song(void) {
    locked, hidden, or its +0x64C is 0.0. Cave RI_STAY turns its "leave" into "stay" for Custom's station
    (RI_BLANK_ST) and counts it at RI_STAY_CNT. Every other station gets the original answer. One 8-byte
    vtable write, refused when the slot holds anything else (other game build). */
-static const uint8_t RI_STAY_CODE[50] = { 0x55, 0x48, 0x89, 0xE5, 0x53, 0x50, 0x48, 0x89, 0xF3, 0xE8, 0x32, 0x36, 0xE9, 0xF2, 0x84, 0xC0, 0x74, 0x19, 0x48, 0x8B, 0x0D, 0x9F, 0x1C, 0x00, 0x00, 0x48, 0x85, 0xC9, 0x74, 0x0D, 0x48, 0x39, 0xCB, 0x75, 0x08, 0xFF, 0x05, 0x0F, 0x00, 0x00, 0x00, 0x31, 0xC0, 0x48, 0x83, 0xC4, 0x08, 0x5B, 0x5D, 0xC3 };
+#include "ri_stay_code.h"                  /* RI_STAY_CODE (generated per game version by asm/gen_ri_stay.py) */
 static int g_ri_stay;                         /* stay cave: 0 not yet, 1 in, -1 off (this game) */
 static void ri_stay(void) {
     if (g_ri_stay || !g_ri_st) return;

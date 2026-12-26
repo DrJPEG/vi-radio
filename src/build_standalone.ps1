@@ -5,6 +5,11 @@ $env:PATH = 'C:\Users\Carson\.local\share\retcomm\toolchains\cmake-clang-v1\late
 $rootDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path   # repo root; works from any checkout/worktree
 $gamever = @{
   '01.002.001' = @{ AUDG='0xE7BB860'; OUTG='0xDD42B98'; GENF='0x6049F0' }
+  '01.003.001' = @{ AUDG='0xE6D7F80'; OUTG='0xDC5F198'; GENF='0x5CC5E0' }
+}
+if (-not $gamever.ContainsKey($GameVersion)) {
+    Write-Error "Unknown GameVersion '$GameVersion' (known: $($gamever.Keys -join ', '))"
+    exit 1
 }
 $gameverDir = Join-Path $rootDir ("src\game\" + $GameVersion)
 $src = Join-Path $rootDir 'src\viradio.c'
@@ -19,7 +24,11 @@ if ($versionContent -match '#define\s+VI_RADIO_VERSION\s+"([^"]+)"') {
     Write-Error "Failed to parse VI_RADIO_VERSION from $versionH"
     exit 1
 }
-$out = Join-Path $rootDir "vi-radio-v$viRadioVersion.elf"
+if ($GameVersion -eq '01.002.001') {
+    $out = Join-Path $rootDir "vi-radio-v$viRadioVersion.elf"
+} else {
+    $out = Join-Path $rootDir "vi-radio-v$viRadioVersion-$GameVersion.elf"
+}
 
 $srcDir = Join-Path $rootDir 'src'
 
@@ -97,8 +106,12 @@ Write-Host "Inject cave: $riLen bytes (at RVA 0xE882800)"
 
 # Rebuild the embedded signature table from the canonical .txt
 & $py (Join-Path $srcDir 'sigs\mk_sig_h.py') `
-      (Join-Path $srcDir 'sigs\PPSA38500-01.002.001.txt') `
+      (Join-Path $srcDir ("sigs\PPSA38500-" + $GameVersion + ".txt")) `
       (Join-Path $srcDir 'sig_table.h')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Generate the version's RI_STAY cave header (ri_stay_code.h) before compiling viradio.c
+& $py (Join-Path $srcDir 'asm\gen_ri_stay.py') $GameVersion
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Regenerate the embedded player ELF header from the freshly built player
@@ -116,7 +129,7 @@ $plHdrSize = (Get-Item (Join-Path $srcDir 'vi_radio_elf.h')).Length
 Write-Host "Player ELF header: vi_radio_elf.h ($plHdrSize bytes)"
 
 # Verify jump targets in patches.h (catches M3.2 stale site jumps)
-& $py (Join-Path $srcDir 'verify_jumps.py')
+& $py (Join-Path $srcDir 'verify_jumps.py') --game-version $GameVersion
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Verify cave reservations (check_caves.py)
@@ -126,7 +139,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # Whole-payload own-block reference check: viradio.c arrays, generated headers
 # (ri_cave.h / iconpick2.h / cover_worker_cave.h), asm, radioinject *.ld,
 # bootstrap and any literal old-block address (catches the RI_BLANK_JMP class).
-& $py (Join-Path $srcDir 'verify_payload_refs.py')
+& $py (Join-Path $srcDir 'verify_payload_refs.py') --game-version $GameVersion
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Compile

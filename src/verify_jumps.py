@@ -16,6 +16,12 @@ HARDENED (own-block relocation):
     * un-re-aimed SITE jumps  (game -> own block: rel32 must gain +0x80000)
     * un-re-aimed CAVE RETURNS (own block -> game:  rel32 must lose  -0x80000)
   in either direction, for every game<->block crossing, exactly.
+  The snapshot commit holds the 01.002.001 table, so this reference check is
+  01.002.001-only; for other --game-version values it is skipped (symbolic
+  addresses in patches.h such as NOTRACK_SITE are still resolved from
+  src/game/<ver>/bindings.h and the generic zone/entry checks still run).
+
+Usage: verify_jumps.py [--patches <path>] [--ref <commit>] [--game-version <ver>]
 """
 import re
 import sys
@@ -94,8 +100,20 @@ def in_any_known_zone(addr):
 def is_own_block_group(group):
     return group in OWN_BLOCK_GROUPS
 
-def parse_patches_h(path):
+def load_bindings(game_version):
+    """Return {NAME: int} for #define NAME 0x... in src/game/<ver>/bindings.h."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "game", game_version, "bindings.h")
+    if not os.path.exists(path):
+        raise RuntimeError(f"bindings.h not found for game version {game_version}: {path}")
+    txt = open(path, encoding="ascii").read()
+    return {name: int(val, 16) for name, val in
+            re.findall(r'^\s*#\s*define\s+([A-Za-z_]\w*)\s+(0x[0-9a-fA-F]+)[uUlL]*\b', txt, re.M)}
+
+
+def parse_patches_h(path, defines=None):
     """Parse patches.h and return all pline entries with group info."""
+    defines = defines or {}
     src = open(path, encoding="utf-8").read()
 
     group_names = dict(re.findall(r'\{\s*"([^"]+)"\s*,\s*\d+\s*,\s*[^,]+,\s*(\w+)\s*\}', src))
@@ -107,8 +125,13 @@ def parse_patches_h(path):
         m = re.match(r"\s*static const struct pline (\w+)\[\]", line)
         if m:
             current_group = m.group(1)
-        for a, ln, orig, new_ in re.findall(r'\{\s*(0x[0-9a-fA-F]+)\s*,\s*(\d+)\s*,\s*"([0-9a-fA-F]*)"\s*,\s*"([0-9a-fA-F]*)"\s*\}', line):
-            a = int(a, 16)
+        for a, ln, orig, new_ in re.findall(r'\{\s*(0x[0-9a-fA-F]+|[A-Za-z_]\w*)\s*,\s*(\d+)\s*,\s*"([0-9a-fA-F]*)"\s*,\s*"([0-9a-fA-F]*)"\s*\}', line):
+            if a.lower().startswith('0x'):
+                a = int(a, 16)
+            elif a in defines:
+                a = defines[a]
+            else:
+                raise RuntimeError(f"{path}:{n}: unresolved address symbol {a!r} (not in bindings.h)")
             ln = int(ln)
             entries.append({
                 'group': current_group,
@@ -341,32 +364,49 @@ def main():
     args = sys.argv[1:]
     patches_path = "src/patches.h"
     ref = os.environ.get("GTA_VI_OWNBLOCK_REF", DEFAULT_REF_COMMIT)
-    if args:
-        if args[0] == '--patches':
-            patches_path = args[1] if len(args) > 1 else "src/patches.h"
-            args = args[2:]
-        if args and args[0] == '--ref':
-            ref = args[1] if len(args) > 1 else ref
+    game_version = "01.002.001"
+    i = 0
+    while i < len(args):
+        if args[i] == '--patches' and i + 1 < len(args):
+            patches_path = args[i + 1]
+            i += 2
+        elif args[i] == '--ref' and i + 1 < len(args):
+            ref = args[i + 1]
+            i += 2
+        elif args[i] == '--game-version' and i + 1 < len(args):
+            game_version = args[i + 1]
+            i += 2
+        else:
+            i += 1
 
-    print(f"Verifying jumps in {patches_path}...")
+    print(f"Verifying jumps in {patches_path} (game version {game_version})...")
 
-    entries = parse_patches_h(patches_path)
+    try:
+        defines = load_bindings(game_version)
+        entries = parse_patches_h(patches_path, defines)
+    except RuntimeError as ex:
+        print(f"ERROR: {ex}", file=sys.stderr)
+        return 1
     print(f"  Parsed {len(entries)} pline entries")
 
     # --- Reference-based own-block relocation check (hardened) ---
-    repo_dir = subprocess.run(["git", "rev-parse", "--show-toplevel"],
-                              capture_output=True, text=True).stdout.strip() or "."
-    patches_relpath = os.path.relpath(os.path.abspath(patches_path), repo_dir)
-    ref_text = _load_reference(repo_dir, ref, patches_relpath)
     ref_errors = []
-    if ref_text is None:
-        print(f"  WARNING: could not load reference {ref}:{patches_relpath}; "
-              f"skipping own-block relocation check", file=sys.stderr)
+    if game_version != "01.002.001":
+        print(f"  NOTE: own-block relocation snapshot check (ref {ref}) is "
+              f"01.002.001-only; skipped for {game_version}")
     else:
-        ref_groups = parse_group_entries(ref_text)
-        ref_errors = verify_own_block_relocation(entries, ref_groups)
-        print(f"  Own-block relocation check vs {ref}: "
-              f"{'FAIL' if ref_errors else 'OK'}")
+        repo_dir = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                                  capture_output=True, text=True).stdout.strip() or "."
+        patches_relpath = os.path.relpath(os.path.abspath(patches_path), repo_dir)
+        ref_text = _load_reference(repo_dir, ref, patches_relpath)
+        if ref_text is None:
+            print(f"  WARNING: could not load reference {ref}:{patches_relpath}; "
+                  f"skipping own-block relocation check", file=sys.stderr)
+        else:
+            ref_groups = parse_group_entries(ref_text)
+            ref_errors = verify_own_block_relocation(entries, ref_groups)
+            print(f"  Own-block relocation check vs {ref}: "
+                  f"{'FAIL' if ref_errors else 'OK'}")
 
     jumps, disasm_errors = disasm_and_find_jumps(entries)
     if disasm_errors:
