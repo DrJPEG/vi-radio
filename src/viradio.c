@@ -45,6 +45,8 @@
 #include "text_store.h"
 #include "version.h"                 /* VI_RADIO_VERSION / VI_RADIO_STEP (used by load_config's template too) */
 #include "version_id.h"              /* GTA VI version detection (01.003.001 left alone, additive) */
+#include "game_core.h"              /* per-version core: version identity, ready gate, game entry */
+#include "build.h"                  /* this version's core: src/game/01.002.001/build.h */
 #include "bindings.h"                /* per-game-version bindings: src/game/01.002.001/bindings.h */
 
 /* Default VI icon / stock cover (128x128 RGBA) for the Custom radio wheel, used when a folder has no cover:
@@ -4690,6 +4692,10 @@ static uint64_t patch_game(pid_t pid) {
     return base;
 }
 
+static int core_settings(void) { return GAME_READY; }
+static void core_run(pid_t pid) { uint64_t base = patch_game(pid); game_loop(pid, base); }
+const struct game_core GAME_CORE = { GAME_VERSION, GAME_VID, core_settings, core_run };
+
 #include <sys/time.h>
 int main(void) {
     struct sockaddr_in sa; int lock = socket(AF_INET, SOCK_DGRAM, 0);
@@ -4719,8 +4725,7 @@ int main(void) {
             load_config();                   /* the game just started: read vi-radio.txt again (edited while we waited) */
             player_restart();                /* rescan: music added / USB plugged in while we waited */
         }
-        uint64_t base = patch_game(pid);
-        game_loop(pid, base);
+        GAME_CORE.run(pid);
         pid = -1;
     }
 }
