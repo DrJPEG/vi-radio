@@ -184,6 +184,7 @@ clang -target x86_64-sie-ps5 `
   -fno-stack-protector -fno-plt -femulated-tls `
   -fvisibility-nodllstorageclass=default -O2 `
   -I $gameverDir `
+  -I src `
   -c -o $obj4 $src4
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

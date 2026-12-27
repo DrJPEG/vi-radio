@@ -156,7 +156,9 @@
 
 /* Audited-image bss tail + GOT addresses for RELRO fallback windows. */
 #define BM_BSS_END   0xE6E1DA8u  // caves:ignore
-/* VERIFY: GOT slots not located in 01.003.001 dump (doc sec. 1.4/5); keep LEE/01.002 value. */
+/* NOT USED on 01.003.001: the GOT slots are not located in this dump (doc sec. 1.4/5)
+ * and remain stale 01.002 placeholders; the GOT cross-check is gated to 01.002.001 only,
+ * so dlsym-resolved libkernel pointers are authoritative here. Values kept for reference. */
 #define BM_GOT_MPROTECT 0xA3EA9A8u
 #define BM_GOT_ERROR   0xA3EA5F0u
 
