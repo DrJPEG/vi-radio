@@ -4,7 +4,8 @@
 #include "block_mapper.h"
 #include "common.h"
 #include "own_bootstrap.h"
-#include "build.h" /* GAME_VID: version-gate the GOT cross-check and RELRO windows */
+#include "ver_table.h"   /* g_ver: per-version values via accessors (BM_BSS_END, BM_VT_RVA, got_crosscheck) */
+#include "bindings_common.h" /* BM_BASE_*, BM_NUM_SLOTS, BM_SLOT_SZ, BM_GOT_MPROTECT, BM_GOT_ERROR, BM_TAG_OFF: identical across versions */
 #include <ps5/kernel.h>
 #include <string.h>
 #include <stdio.h>
@@ -151,33 +152,33 @@ static int bm_resolve_kfuncs(struct BlockSpec *spec) {
     }
 
     /* GOT cross-check: verify the game's own GOT entries match our resolved addresses.
-     * Only enabled for the audited image (bss_end + GOT mprotect/error match).
-     * 01.003.001: its GOT slots are unlocated (stale 01.002 placeholders), so the
-     * dlsym-resolved libkernel pointers are authoritative and no GOT override happens. */
-#if GAME_VID == VID_01002001
-    if (spec->bss_end == spec->base + BM_BSS_END) {
-        uint64_t got_mprotect = 0, got_error = 0;
-        if (!phys_rw(spec->got_mprotect, &got_mprotect, 8, 0) &&
-            !phys_rw(spec->got_error, &got_error, 8, 0)) {
-            /* Log all values for diagnostics. */
-            blg("Block mapper: GOT cross-check (mprotect dlsym=%llx got=%llx, __error dlsym=%llx got=%llx, mmap dlsym=%llx)",
-               (unsigned long long)spec->mprotect_fn, (unsigned long long)got_mprotect,
-               (unsigned long long)spec->error_fn, (unsigned long long)got_error,
-               (unsigned long long)spec->mmap_fn);
+     * Runtime switch: enabled only when g_ver->got_crosscheck == 1 (01.002.001) and bss_end matches
+     * g_ver->bm_bss_end. 01.003.001 (got_crosscheck == 0): its GOT slots are unlocated (stale 01.002
+     * placeholders), so the dlsym-resolved libkernel pointers are authoritative and no GOT override happens. */
+    if (g_ver && g_ver->got_crosscheck) {
+        if (spec->bss_end == spec->base + BM_BSS_END) {
+            uint64_t got_mprotect = 0, got_error = 0;
+            if (!phys_rw(spec->got_mprotect, &got_mprotect, 8, 0) &&
+                !phys_rw(spec->got_error, &got_error, 8, 0)) {
+                /* Log all values for diagnostics. */
+                blg("Block mapper: GOT cross-check (mprotect dlsym=%llx got=%llx, __error dlsym=%llx got=%llx, mmap dlsym=%llx)",
+                   (unsigned long long)spec->mprotect_fn, (unsigned long long)got_mprotect,
+                   (unsigned long long)spec->error_fn, (unsigned long long)got_error,
+                   (unsigned long long)spec->mmap_fn);
 
-            /* Trust the GOT for mprotect and __error (authoritative). */
-            if (got_mprotect != spec->mprotect_fn) {
-                blg("Block mapper: mprotect dlsym/GOT mismatch, using GOT value %llx", (unsigned long long)got_mprotect);
-                spec->mprotect_fn = got_mprotect;
+                /* Trust the GOT for mprotect and __error (authoritative). */
+                if (got_mprotect != spec->mprotect_fn) {
+                    blg("Block mapper: mprotect dlsym/GOT mismatch, using GOT value %llx", (unsigned long long)got_mprotect);
+                    spec->mprotect_fn = got_mprotect;
+                }
+                if (got_error != spec->error_fn) {
+                    blg("Block mapper: __error dlsym/GOT mismatch, using GOT value %llx", (unsigned long long)got_error);
+                    spec->error_fn = got_error;
+                }
+                /* __error match is our handle-sanity assertion; if it mismatches we still proceed with GOT value. */
             }
-            if (got_error != spec->error_fn) {
-                blg("Block mapper: __error dlsym/GOT mismatch, using GOT value %llx", (unsigned long long)got_error);
-                spec->error_fn = got_error;
-            }
-            /* __error match is our handle-sanity assertion; if it mismatches we still proceed with GOT value. */
         }
     }
-#endif /* GAME_VID == VID_01002001 */
     return 0;
 }
 
@@ -218,22 +219,22 @@ int bm_init_spec(struct BlockSpec *spec, pid_t pid, uint64_t base) {
     }
 
     /* 8 RELRO fallback windows (only for audited image).
-     * TODO(I.3): version-parameterize RELRO windows (scattered RVAs, no single base+offset family).
-     * 01.003.001: only the 6 bss-tail shared windows derived from its own BM_BSS_END are valid
-     * (these hardcoded RELRO RVAs belong to 01.002). */
-#if GAME_VID == VID_01002001
-    static const uint64_t relro_windows[8] = {
-        0xA3EDC40, 0xA3EDE80, 0xA3EE450, 0xA3EE5C0,
-        0xA3EEC00, 0xA3EEEC0, 0xA3EF240, 0xA3EE040
-    };
-    if (spec->bss_end == base + BM_BSS_END) {
-        for (int i = 0; i < 8; i++) {
-            spec->gaps[spec->ngaps].addr = base + relro_windows[i];
-            spec->gaps[spec->ngaps].shared = 0; /* RELRO = not shared */
-            spec->ngaps++;
+     * Runtime switch: added only when g_ver->got_crosscheck == 1 (01.002.001) and bss_end matches
+     * g_ver->bm_bss_end. 01.003.001 (got_crosscheck == 0): only the 6 bss-tail shared windows derived
+     * from its own BM_BSS_END are valid (these hardcoded RELRO RVAs belong to 01.002). */
+    if (g_ver && g_ver->got_crosscheck) {
+        static const uint64_t relro_windows[8] = {
+            0xA3EDC40, 0xA3EDE80, 0xA3EE450, 0xA3EE5C0,
+            0xA3EEC00, 0xA3EEEC0, 0xA3EF240, 0xA3EE040
+        };
+        if (spec->bss_end == base + BM_BSS_END) {
+            for (int i = 0; i < 8; i++) {
+                spec->gaps[spec->ngaps].addr = base + relro_windows[i];
+                spec->gaps[spec->ngaps].shared = 0; /* RELRO = not shared */
+                spec->ngaps++;
+            }
         }
     }
-#endif /* GAME_VID == VID_01002001 */
 
     /* Remaining shared windows (tried last) - same as first 6 but marked for late retry.
      * We don't duplicate them; the logic in bm_map handles "shared_seen_taken" to defer. */

@@ -6,7 +6,7 @@
 #include <sys/types.h>
 #include <time.h>
 #include <sys/mman.h>
-#include "bindings.h"          /* 01.002.001 game-version bindings (PLAN 20 Step I.2a) */
+#include "bindings_common.h"   /* BM_NUM_SLOTS etc.: identical across versions; per-version values come via g_ver */
 
 /* Our own block tag: "VRBLOCK1" + the block's own address (at block+0x3F000).
  * This replaces the old page-walk presence check with a verifiable marker. */

@@ -1,6 +1,7 @@
 /* generated from VI-Patch/src/PPSA38500.xml + the 01.002.001 dump. RVAs (runtime = eboot base + rva). */
-#include "bindings.h"        /* per-game-version bindings (NOTRACK_SITE etc.) */
-struct pline { uint32_t rva; uint32_t n; const char *orig; const char *new_; };
+/* Per-version bindings and struct pline now come from ver_table.h; gCRG rows are read from
+   g_ver->gcrg / g_ver->ngcrg at runtime (patch_game selects g_ver via vid_identify). */
+#include "ver_table.h"
 struct pgroup { const char *name; int def; int n; const struct pline *l; };
 
 #define OWNTOG_TITLE_10 0x9EC97D0u   /* rowrec title word of toggle row 10 */
@@ -11,12 +12,8 @@ struct pgroup { const char *name; int def; int n; const struct pline *l; };
    live-proven): rdi == clone -> return 0, counter 0xE7C6F40. Harmless without a clone.
    P3 Group A: the 5 clone-gated wheel workarounds (gate/quietA/quietB/randpick/next-skip: sites 0xE4397C,0x6D9D0E,
    0x6DACB9,0x6AD1382,0xE4416B + caves 0xE882000/0B0/0E0/120/200) were removed - clone-mode no-ops. */
-/* The gCRG patch rows are version-specific (site<->cave rel32) and are generated
-   per game version from bindings.h by src/gen_crg_bytes.py into
-   src/game/<ver>/crg_bytes.h. Own-block RVAs are fixed across versions. Included
-   here so patches.h stays version-neutral while gCRG rows come from the
-   generated header (NOTRACK_SITE and struct pline are already in scope above). */
-#include "crg_bytes.h"       /* per-version gCRG rows + inline JMP byte defines (generated) */
+/* The gCRG patch rows are version-specific (site<->cave rel32) and are read from
+   g_ver->gcrg / g_ver->ngcrg at runtime; patches.h stays version-neutral. */
 
-/* J: the GROUPS table and the "Custom radio" on/off toggle are gone. The one radio patch set (gCRG)
-   below is applied unconditionally (viradio.c g_radio); struct pgroup stays for that single group. */
+/* J: the GROUPS table and the "Custom radio" on/off toggle are gone. struct pgroup stays for the
+   single radio group (viradio.c g_radio, rows from g_ver->gcrg, applied once g_ver is selected). */

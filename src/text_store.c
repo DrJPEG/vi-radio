@@ -5,7 +5,7 @@
  */
 
 #include "text_store.h"
-#include "bindings.h"          /* 01.002.001 game-version bindings (PLAN 20 Step I.2a) */
+#include "ver_table.h"         /* runtime version table: g_ver + TS_RVA_* / TS_DIAG_ALT_VTABLE accessors */
 
 #include <stdint.h>
 #include <stddef.h>

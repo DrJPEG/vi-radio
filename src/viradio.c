@@ -34,6 +34,8 @@
 #include <sys/mman.h>
 #include <ps5/kernel.h>
 #include <ps5/klog.h>
+#include "bindings_common.h"         /* per-version-identical bindings (OWN_RVA, RI_*, BM_*, CW_*) */
+#include "ver_table.h"               /* runtime version table: g_ver + 38 per-version accessors */
 #ifdef PRIVATE
 #include "patches_private.h"
 #else
@@ -41,13 +43,9 @@
 #endif
 #include "label_text.h"
 #include "sig_values.h"
-#include "sig_table.h"
 #include "text_store.h"
 #include "version.h"                 /* VI_RADIO_VERSION / VI_RADIO_STEP (used by load_config's template too) */
 #include "version_id.h"              /* GTA VI version detection (01.003.001 left alone, additive) */
-#include "game_core.h"              /* per-version core: version identity, ready gate, game entry */
-#include "build.h"                  /* this version's core: src/game/01.002.001/build.h */
-#include "bindings.h"                /* per-game-version bindings: src/game/01.002.001/bindings.h */
 
 /* Default VI icon / stock cover (128x128 RGBA) for the Custom radio wheel, used when a folder has no cover:
    each playlist gets its own hue-rotated variant of this image (stock_variant below).
@@ -2118,7 +2116,8 @@ int bm_protect_rwx(pid_t pid, uint64_t addr, uint64_t len);
 #define RADIO_MENU 0
 #endif
 
-/* GAME_VERSION comes from build.h (per game version) */
+/* Version-agnostic paths / title. g_ver->version (set by patch_game) is used in the
+   config header text once a game is running; load_config() runs before any game. */
 #define DIR_      "/data/vi-radio"
 #define LOGDIR_   "/data/vi-radio"   /* our log only; stock VI-Patch keeps /data/vi-patch/payload.log */
 #define TITLE     "PPSA38500"
@@ -2247,9 +2246,10 @@ static char *sig_read_file(const char *path) {
     b[n] = 0; fclose(f); return b;
 }
 static void sig_load(uint64_t base) {
-    const char *path = DIR_ "/sigs/" TITLE "-" GAME_VERSION ".txt";
+    char path[256];
+    snprintf(path, sizeof path, DIR_ "/sigs/" TITLE "-%s.txt", g_ver ? g_ver->version : "unknown");
     char *disk = sig_read_file(path);
-    const char *text = SIG_TABLE_TEXT;
+    const char *text = g_ver ? g_ver->sig_table : NULL;
     if (disk) text = disk;
     sig_result res;
     sig_table_init(&g_sig_tab);
@@ -2294,7 +2294,7 @@ static const struct { const char *name; const char *line; } g_cfg_keys[] = {
 
 /* The one radio patch set (gCRG), applied unconditionally once the R0 signature gate passed (radio_wanted()).
    The old GROUPS table and the "Custom radio" on/off toggle are gone (J). */
-static const struct pgroup g_radio = { "Radio", 1, 2, gCRG };
+static struct pgroup g_radio = { "Radio", 1, 0, NULL };
 
 /* read one "key=<value>" line from a pre-J settings file (played back verbatim): 0 = not found / unreadable.
    The players' / payload's old files keep the same key= idiom; a blank value counts as absent. */
@@ -2322,7 +2322,8 @@ static void cfg_seed(char *out, size_t n, const char *key, const char *def) {
 }
 
 static void cfg_template(FILE *f) {
-    fprintf(f, CFG_HDR VI_RADIO_VERSION " - " TITLE " " GAME_VERSION "\n"
+    const char *verstr = g_ver ? g_ver->version : "";
+    fprintf(f, CFG_HDR VI_RADIO_VERSION " - " TITLE " %s\n"
                "# VI-Radio, the one radio payload. Edit this file over FTP; it is read again\n"
                "# at every GTA VI start (the payload stays running until rest mode / power off).\n"
                "# Missing lines are added with their default at the next start.\n"
@@ -2335,7 +2336,7 @@ static void cfg_template(FILE *f) {
                "# live_label      0 | 1 | 2     0: off; 1: neighbour hop; 2: same-station refresh (default 2)\n"
                "# playlist_button 0 | 1         0: Square previous / Circle next (default); 1: L3 previous / R3 next\n"
                "# Music: /data/vi-radio/music, /data/vi-patch/radio or USB:/radio (or USB:/music).\n"
-               "\n");
+               "\n", verstr);
     char seed[128];
     for (int i = 0; i < N_CFG; i++) {
         const char *def = strchr(g_cfg_keys[i].line, '=') + 1;     /* built-in default = the part after '=' */
@@ -2661,7 +2662,8 @@ static void radio_txt_volume(int pct) {      /* volume= line of vi-radio.txt (th
             l += len;
         }
     } else {                                 /* no file yet: seed the header load_config() expects, then the key */
-        o = (size_t)snprintf(out, sizeof out, CFG_HDR "%s\n", VI_RADIO_VERSION " - " TITLE " " GAME_VERSION);
+        const char *verstr = g_ver ? g_ver->version : "";
+        o = (size_t)snprintf(out, sizeof out, CFG_HDR VI_RADIO_VERSION " - " TITLE " %s\n", verstr);
     }
     if (!done) o += (size_t)snprintf(out + o, sizeof out - o, "%svolume=%d\n", (o && out[o - 1] != '\n') ? "\n" : "", pct);
     if ((f = fopen(CFG, "w"))) { fwrite(out, 1, o, f); fclose(f); }
@@ -3235,7 +3237,6 @@ static void rc_pad(void) {
    T1 (console-proven 2026-12-01): any car station. T2: Custom = the real hidden station 0xFD094486 ("Thrillbilly", list
    index 40) unlocked onto the wheel (asset +0x1 flags &= ~0x30, asset +0xC order = last, radio +0x978 = 1 list changed);
    target = its sound id (station +0x8, 52 live). No cloned station in this mode. */
-#include "ri_cave.h"
 #include "cover_worker_cave.h"
 static int g_ri;                              /* 0 not yet, 1 installed, -1 off / failed (this game) */
 static int g_ri_conflict_notified;            /* one notification per process, not once per game launch */
@@ -3380,12 +3381,13 @@ static void ri_install(void) {
         }
         g_ri = -1; return;
     }
-    static uint8_t cave[RI_CAVE_LEN], cur[RI_CAVE_LEN];
-    hexb(RI_CAVE_HEX, cave, RI_CAVE_LEN);
-    if (phys_rw(g_base + RI_CAVE, cur, RI_CAVE_LEN, 0)) { lg("Radio inject: cave area unreadable: off"); g_ri = -1; return; }
-    if (memcmp(cur, cave, RI_CAVE_LEN)) {
-        for (int i = 0; i < RI_CAVE_LEN; i++) if (cur[i]) { lg("Radio inject: cave area 0x%x not free: off", RI_CAVE); g_ri = -1; return; }
-        if (phys_rw(g_base + RI_CAVE, cave, RI_CAVE_LEN, 1) || phys_rw(g_base + RI_CAVE, cur, RI_CAVE_LEN, 0) || memcmp(cur, cave, RI_CAVE_LEN)) {
+    unsigned len = g_ver->ri_cave_len;
+    static uint8_t cave[RI_CAVE_LEN_MAX], cur[RI_CAVE_LEN_MAX];
+    hexb(g_ver->ri_cave_hex, cave, len);
+    if (phys_rw(g_base + RI_CAVE, cur, len, 0)) { lg("Radio inject: cave area unreadable: off"); g_ri = -1; return; }
+    if (memcmp(cur, cave, len)) {
+        for (unsigned i = 0; i < len; i++) if (cur[i]) { lg("Radio inject: cave area 0x%x not free: off", RI_CAVE); g_ri = -1; return; }
+        if (phys_rw(g_base + RI_CAVE, cave, len, 1) || phys_rw(g_base + RI_CAVE, cur, len, 0) || memcmp(cur, cave, len)) {
             lg("Radio inject: cave write failed: off"); g_ri = -1; return;
         }
     }
@@ -3404,7 +3406,6 @@ static void ri_install(void) {
 static const uint8_t RI_BLANK_CODE[37] = { 0x48, 0x8b, 0x05, 0xb1, 0x1d, 0x00, 0x00, 0x48, 0x39, 0xc7, 0x74, 0x11, 0x48, 0x8b, 0x05,
                                            0x25, 0x00, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x08, 0x48, 0x39, 0xc7, 0x75, 0x03, 0x31,
                                            0xc0, 0xc3, 0xe9, 0x4b, 0xfd, 0xff, 0xff };
-static const uint8_t RI_BLANK_JMP[7] = { CRG_RI_BLANK_JMP_BYTES };  /* site -> RI_BLANK (generated from bindings) */
 static int g_ri_blank;                        /* 0 not yet, 1 in, -1 off */
 static void ri_song(void) {
     if (!g_ri_st) return;
@@ -3414,7 +3415,7 @@ static void ri_song(void) {
     g_ri_blank = -1;
     uint8_t site[7], c[sizeof RI_BLANK_CODE];
     if (phys_rw(g_base + NOTRACK_SITE, site, 7, 0)) return;
-    if (!memcmp(site, RI_BLANK_JMP, 7)) { g_ri_blank = 1; return; }
+    if (!memcmp(site, g_ver->ri_blank_jmp, 7)) { g_ri_blank = 1; return; }
     // Log actual site bytes for debugging
     lg("Radio inject: track site bytes: %02x %02x %02x %02x %02x %02x %02x", site[0], site[1], site[2], site[3], site[4], site[5], site[6]);
     // Accept any valid JMP rel32 (0xE9) or JMP rel8 (0xEB) to notrack cave area (0xE882000..0xE883000)
@@ -3446,7 +3447,7 @@ static void ri_song(void) {
         if (phys_rw(g_base + RI_BLANK, (void *)RI_BLANK_CODE, sizeof c, 1) || phys_rw(g_base + RI_BLANK, c, sizeof c, 0) ||
             memcmp(c, RI_BLANK_CODE, sizeof c)) { lg("Radio inject: blank cave write failed"); return; }
     }
-    if (phys_rw(g_base + NOTRACK_SITE, (void *)RI_BLANK_JMP, 7, 1)) { lg("Radio inject: track site write failed"); return; }
+    if (phys_rw(g_base + NOTRACK_SITE, (void *)g_ver->ri_blank_jmp, 7, 1)) { lg("Radio inject: track site write failed"); return; }
     g_ri_blank = 1;
     lg("Radio inject: no song line under Custom (site 0x%x -> 0x%x, station %llx)", NOTRACK_SITE, RI_BLANK, (unsigned long long)g_ri_st);
 }
@@ -3456,22 +3457,22 @@ static void ri_song(void) {
    locked, hidden, or its +0x64C is 0.0. Cave RI_STAY turns its "leave" into "stay" for Custom's station
    (RI_BLANK_ST) and counts it at RI_STAY_CNT. Every other station gets the original answer. One 8-byte
    vtable write, refused when the slot holds anything else (other game build). */
-#include "ri_stay_code.h"                  /* RI_STAY_CODE (generated per game version by asm/gen_ri_stay.py) */
 static int g_ri_stay;                         /* stay cave: 0 not yet, 1 in, -1 off (this game) */
 static void ri_stay(void) {
     if (g_ri_stay || !g_ri_st) return;
     g_ri_stay = -1;
+    unsigned len = g_ver->ri_stay_len;
     uint64_t slot = 0, cave_va = g_base + RI_STAY;
-    uint8_t c[sizeof RI_STAY_CODE];
+    uint8_t c[RI_STAY_LEN_MAX];
     if (phys_rw(g_base + RI_STAY_SLOT, &slot, 8, 0) || (slot != g_base + RI_STAY_ORIG && slot != cave_va)) {
         lg("Radio inject: vehicle radio slot reads %llx (want %llx): other game build, Custom can still drop out",
            (unsigned long long)slot, (unsigned long long)(g_base + RI_STAY_ORIG)); return;
     }
-    if (phys_rw(g_base + RI_STAY, c, sizeof c, 0)) return;
-    if (memcmp(c, RI_STAY_CODE, sizeof c)) {
-        for (size_t i = 0; i < sizeof c; i++) if (c[i]) { lg("Radio inject: stay cave area 0x%x not free: Custom can still drop out", RI_STAY); return; }
-        if (phys_rw(g_base + RI_STAY, (void *)RI_STAY_CODE, sizeof c, 1) || phys_rw(g_base + RI_STAY, c, sizeof c, 0) ||
-            memcmp(c, RI_STAY_CODE, sizeof c)) { lg("Radio inject: stay cave write failed"); return; }
+    if (phys_rw(g_base + RI_STAY, c, len, 0)) return;
+    if (memcmp(c, g_ver->ri_stay, len)) {
+        for (unsigned i = 0; i < len; i++) if (c[i]) { lg("Radio inject: stay cave area 0x%x not free: Custom can still drop out", RI_STAY); return; }
+        if (phys_rw(g_base + RI_STAY, (void *)g_ver->ri_stay, len, 1) || phys_rw(g_base + RI_STAY, c, len, 0) ||
+            memcmp(c, g_ver->ri_stay, len)) { lg("Radio inject: stay cave write failed"); return; }
     }
     if (slot != cave_va && (phys_rw(g_base + RI_STAY_SLOT, &cave_va, 8, 1) || phys_rw(g_base + RI_STAY_SLOT, &slot, 8, 0) ||
                             slot != cave_va)) { lg("Radio inject: vehicle radio slot write failed"); return; }
@@ -3848,12 +3849,10 @@ static void lv_tick(void) {
    - No 0x8F6AE70 eboot cave blob
    - Cover worker runs in own block 0xE880010/0xE885000, driven by the payload
    - Pixels written directly, texture made via helper thread in own block */
-#include "iconpick2.h"                      /* IP2_CAVE_LEN / IP2_CAVE_HEX (runs/iconhold, check_iconpick2.py ALL OK) */
 static int g_ic;                              /* 0 idle, 1 worker request pending, 2 all folders built, -1 off */
 static int64_t g_ic_t;
 static uint64_t g_ic_tex, g_ic_orig, g_ic_slot, g_ic_img;
 static int g_ic_wait_log;
-static const uint8_t IC_NAMES_JMP[8] = { CRG_IC_NAMES_JMP_BYTES };  /* names/text-lookup site -> own cave (generated from bindings) */
 static uint64_t icon_row_slot(uint64_t key) {
     uint8_t fast = 0; uint64_t arr = 0, tab = 0, page = 0, base = 0; uint16_t n = 0, idx = 0, b2[2];
     uint32_t i0 = (uint32_t)(key & 0xFFF);
@@ -3895,7 +3894,7 @@ static uint64_t ic_check_tex(uint64_t img, uint64_t tex) {
    ic_usleep()      resolves usleep/nanosleep/sceKernelUsleep from libkernel/libc via dlsym
    These are live (used by cover worker), NOT legacy icon-hook code. */
 static uint64_t ic_tm(void) {                 /* the UI texture manager (checked by its vtable) */
-    static const uint32_t hals[2] = { RI_HAL_A, RI_HAL_B };
+    const uint32_t hals[2] = { RI_HAL_A, RI_HAL_B };
     for (int i = 0; i < 2; i++) {
         uint64_t hal = 0, tm = 0, vt = 0, rt = 0;
         if (phys_rw(g_base + hals[i], &hal, 8, 0) || !hal || rc_rd(hal + 0x9E80, &tm, 8) || !tm || rc_rd(tm, &vt, 8)) continue;
@@ -4099,25 +4098,27 @@ static void ic_follow(void) {
    our grcTexture is still pinned (refcount >= 2); otherwise the game's own texture is used. icon.c holds the image
    (+1 at [img+8]); each grcTexture gets +1 at [grc+0x46] before it is published. Nothing of ours is ever put into
    game-owned memory; folders = one fixed entry per folder, switching = one 8-byte store. */
-/* iconpick2.h (IP2_CAVE_LEN / IP2_CAVE_HEX) is included with the other radio includes above. */
 static const uint8_t IP_SITE_ORIG[8] = { 0x48, 0x8b, 0x31, 0x48, 0x85, 0xf6, 0x74, 0x28 };
-static const uint8_t IP_SITE_NEW[8]  = { CRG_IP_SITE_NEW_BYTES };   /* jmp IP_CAVE (generated from bindings) */
+/* IP entry table: {grc, img, uitex} x 16 at IP_CAVE + 0xC0, stride 0x18 (identical across versions;
+   lived in the per-version bindings.h before the ver_table refactor). */
+#define IP_ENT(k) (IP_CAVE + 0xC0 + (k) * 0x18)
 static int g_ip, g_ip_rebuilds;             /* g_ip: 0 not yet, 1 hooked (cur 0), 2 ours in use, -1 off */
 static int g_ip_warned;                     /* once per game: told that cover art is off (code conflict) */
 
 static int ip_install(void) {               /* as the iconfix version, with the v2 cave, 0x240 B checked free */
-    uint8_t site[8], cave[IP2_CAVE_LEN], cur[IP_SIZE];
-    hexb(IP2_CAVE_HEX, cave, IP2_CAVE_LEN);
+    unsigned len = g_ver->iconpick_len;
+    uint8_t site[8], cave[IP2_CAVE_LEN_MAX], cur[IP_SIZE];
+    hexb(g_ver->iconpick_hex, cave, len);
     if (!g_own || phys_rw(g_base + IP_SITE, site, 8, 0) || phys_rw(g_base + IP_CAVE, cur, sizeof cur, 0)) return -1;
-    if (!memcmp(site, IP_SITE_NEW, 8) && !memcmp(cur, cave, IP2_CAVE_LEN)) return 0;         /* earlier payload */
+    if (!memcmp(site, g_ver->ip_site_new, 8) && !memcmp(cur, cave, len)) return 0;         /* earlier payload */
     if (memcmp(site, IP_SITE_ORIG, 8)) { lg("Radio icon: image site 0x%x is not original: The Vault icon stays", IP_SITE); return -2; }
     for (size_t i = 0; i < sizeof cur; i++) if (cur[i]) { lg("Radio icon: cave 0x%x not free (v1 cave from an older payload? restart the game): The Vault icon stays", IP_CAVE); return -2; }
     uint8_t wh = 0;
     if (rc_rd(g_base + RVA_TIMEFLAGS, &wh, 1) || (wh & 4)) return -1;
     uint64_t key = g_ri_iconkey;
-    if (phys_rw(g_base + IP_KEY, &key, 8, 1) || phys_rw(g_base + IP_CAVE, cave, IP2_CAVE_LEN, 1) ||
-        phys_rw(g_base + IP_CAVE, cur, IP2_CAVE_LEN, 0) || memcmp(cur, cave, IP2_CAVE_LEN)) { lg("Radio icon: cave write failed"); return -2; }
-    if (phys_rw(g_base + IP_SITE, (void *)IP_SITE_NEW, 8, 1) || phys_rw(g_base + IP_SITE, site, 8, 0) || memcmp(site, IP_SITE_NEW, 8)) {
+    if (phys_rw(g_base + IP_KEY, &key, 8, 1) || phys_rw(g_base + IP_CAVE, cave, len, 1) ||
+        phys_rw(g_base + IP_CAVE, cur, len, 0) || memcmp(cur, cave, len)) { lg("Radio icon: cave write failed"); return -2; }
+    if (phys_rw(g_base + IP_SITE, (void *)g_ver->ip_site_new, 8, 1) || phys_rw(g_base + IP_SITE, site, 8, 0) || memcmp(site, g_ver->ip_site_new, 8)) {
         phys_rw(g_base + IP_SITE, (void *)IP_SITE_ORIG, 8, 1); lg("Radio icon: site write failed"); return -2;
     }
     lg("Radio icon: image hook v2 in (site 0x%x -> 0x%x, key %llx, validator in the cave)", IP_SITE, IP_CAVE, (unsigned long long)g_ri_iconkey);
@@ -4275,6 +4276,7 @@ static void cw_poll_request(uint64_t base);
 
 /* every 250 ms while the Custom radio is set up; 1 = inject test active (D3 is not used then) */
 static int ri_tick(void) {
+    if (!g_ver) return 0;   /* version not selected (unknown game): nothing to inject */
     if (!g_ri) ri_install();
     if (g_ri != 1) return 0;
     {   uint32_t h = 0;                     /* source-agnostic: our station is mixed (car/stereo/headphones) when hits moves */
@@ -4610,6 +4612,14 @@ static void game_loop(pid_t pid, uint64_t base) {
     g_m3_shown_grc = 0; g_m3_last_t = 0; g_m3_count = 0; g_m3_order = 0; g_m3_aborted = 0; g_m3_restore_k = -1; g_m3_restore_t = 0;
     g_show_k = -1; g_show_art = -1; g_pub_k = -1;
     lv_reset(); memset(g_rbm, 0, sizeof g_rbm); g_rbm_dirty = 1; g_lv_mute = 0xFFFF; g_lv_blankhop = 0;
+    if (!g_ver) {   /* unsupported version: nothing was patched, stay inert until the game closes */
+        for (;;) {
+            if (find_gta() != g_pid) break;
+            usleep(200000);
+        }
+        lg("GTA VI closed: waiting for the next launch");
+        return;
+    }
     for (;;) {
         int64_t t0 = now_ms();
         if (find_gta() != g_pid) break;
@@ -4658,6 +4668,17 @@ static uint64_t patch_game(pid_t pid) {
     if (g_cr3) { int pri = phys_rw_init(pid); blg("patch_game: phys_rw_init rc=%d", pri); lg("patch_game: phys_rw_init rc=%d", pri); }
     lg("GTA pid %d base 0x%llx cr3 %llx", pid, (unsigned long long)base, (unsigned long long)g_cr3);
     if (!base || !g_cr3) { notify("waiting for GTA VI to start..."); return 0; }
+    /* Version detection first: sig_load and everything below need g_ver. */
+    int v = vid_identify(base, vid_read_game);
+    g_ver = ver_pick(v);
+    if (!g_ver) {
+        g_radio.l = NULL; g_radio.n = 0;   /* no stale table rows from an earlier launch of this payload process */
+        g_sig_state = SIG_STATE_DRIFT;     /* so radio_wanted() is false; sig_load resets it on the next supported launch */
+        lg("GTA VI unknown detected: this VI-Radio build patches 01.002.001 / 01.003.001 only, so nothing was changed");
+        notify("this GTA VI is version unknown: this VI-Radio build patches 01.002.001 / 01.003.001 only, so nothing was changed.");
+        return base;
+    }
+    lg("GTA VI %s detected", g_ver->version);
     /* own memory block: made later by own_tick; patches that live in it are applied then */
     g_own = 0; g_own_pending = 1; g_own_try = 0; g_own_next_t = 0;
 
@@ -4667,34 +4688,10 @@ static uint64_t patch_game(pid_t pid) {
        radio_wanted() then keeps own_tick from applying the radio set on a drift/parse. */
     sig_load(base);
 
-    /* GTA VI version detection. Build-aware: a build patches ONLY its own game
-       version, identified via GAME_VID from build.h. The 01.003.001 build (the
-       only one whose GAME_VID is 01.003.001) uses the new gate. The 01.002.001
-       build keeps its exact B-2-2 behavior - additive detection where 01.003.001
-       is detected and left alone and 01.002.001/unknown fall through unchanged -
-       so its artifact stays byte-identical. */
-    int v = vid_identify(base, vid_read_game);
-#if GAME_VID == VID_01003001
-    if (v != GAME_VID) {
-        const char *vname;
-        if (v == VID_01002001) vname = "01.002.001";
-        else if (v == VID_01003001) vname = "01.003.001";
-        else vname = "unknown";
-        lg("GTA VI %s detected: this %s build patches only its own version (%s), so nothing was changed",
-           vname, GAME_VERSION, GAME_VERSION);
-        notify("this GTA VI is version %s: this VI-Radio build (%s) patches only %s, so nothing was changed.",
-               vname, GAME_VERSION, GAME_VERSION);
-        return base;
-    }
-    lg("GTA VI %s detected", GAME_VERSION);
-#else
-    if (v == VID_01003001) {
-        lg("GTA VI 01.003.001 detected: this build supports 01.002.001 only, so nothing was changed");
-        notify("this GTA VI is version 01.003.001: this VI-Radio build supports 01.002.001 only, so nothing was changed.");
-        return base;
-    }
-    if (v == VID_01002001) lg("GTA VI 01.002.001 detected");
-#endif
+    /* Set up the radio patch set from the version table (g_ver->gcrg / ngcrg, 2 rows).
+       own_tick applies it once the own memory block exists; g_radio.n is 0 until g_ver is chosen. */
+    g_radio.l = g_ver->gcrg;
+    g_radio.n = (int)g_ver->ngcrg;
 
     if (g_sig_state == SIG_STATE_DRIFT || g_sig_state == SIG_STATE_PARSE) {
         lg("sig: version drift: radio off, no writes");
@@ -4710,10 +4707,6 @@ static uint64_t patch_game(pid_t pid) {
     lg("done: %d applied, %d already, %d skipped, %d later", ok, already, skipped, later);
     return base;
 }
-
-static int core_settings(void) { return GAME_READY; }
-static void core_run(pid_t pid) { uint64_t base = patch_game(pid); game_loop(pid, base); }
-const struct game_core GAME_CORE = { GAME_VERSION, GAME_VID, core_settings, core_run };
 
 #include <sys/time.h>
 int main(void) {
@@ -4744,7 +4737,7 @@ int main(void) {
             load_config();                   /* the game just started: read vi-radio.txt again (edited while we waited) */
             player_restart();                /* rescan: music added / USB plugged in while we waited */
         }
-        GAME_CORE.run(pid);
+        { uint64_t base = patch_game(pid); game_loop(pid, base); }
         pid = -1;
     }
 }
