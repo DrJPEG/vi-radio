@@ -105,7 +105,20 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $plHdrSize = (Get-Item (Join-Path $srcDir 'vi_radio_elf.h')).Length
 Write-Host "Player ELF header: vi_radio_elf.h ($plHdrSize bytes)"
 
-# I.2c-4: re-add the 5 verifiers here, looped for both game versions (single ELF contains both tables)
+# I.2c-4: run the 5 verifiers against the single dual-version payload ELF.
+# Version-parameterised verifiers loop both game versions (single ELF contains both tables).
+# Cave/jump/ref verifiers need only the generated tables (ready now); verify_generated
+# needs the linked ELF and runs after the link below.
+foreach ($v in @('01.002.001', '01.003.001')) {
+    & $py (Join-Path $srcDir 'verify_jumps.py') --game-version $v
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & $py (Join-Path $srcDir 'verify_payload_refs.py') --game-version $v
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+& $py (Join-Path $srcDir 'check_caves.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $py (Join-Path $srcDir 'verify_ri_cave.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Compile: 8 TUs, PS5 clang flags, -I src only (per-version data lives in src/game/<ver>/,
 # pulled in through src/ver_table.h by the payload TUs).
@@ -145,5 +158,9 @@ ld.lld.exe -m elf_x86_64_fbsd --sysroot="$env:PS5_PAYLOAD_SDK" `
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if (Get-Command file -ErrorAction SilentlyContinue) { file $out }
+
+# verify_generated.py needs the linked ELF (single ELF contains both game versions).
+& $py (Join-Path $srcDir 'verify_generated.py') $out
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "Payload: $(Split-Path $out -Leaf)"

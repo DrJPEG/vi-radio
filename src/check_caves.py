@@ -61,6 +61,16 @@ def src_files():
             yield os.path.join(root, fn)
 
 
+def load_defines(path):
+    """{NAME: int} for #define NAME 0x... in a bindings.h."""
+    out = {}
+    for line in open(path, encoding="utf-8"):
+        m = re.match(r"^\s*#\s*define\s+([A-Za-z_]\w*)\s+(0x[0-9a-fA-F]+)[uUlL]*\b", line)
+        if m:
+            out[m.group(1)] = int(m.group(2), 16)
+    return out
+
+
 def uses_patches_h(path):
     """(addr, size, owner, where) for every patches.h line in a zone, owner from the GROUPS table
     (J: the table is gone; gCRG is the only group left, so its owner is set directly)."""
@@ -77,6 +87,33 @@ def uses_patches_h(path):
             a = int(a, 16)
             if zone_of(a):
                 out.append((a, int(ln), owner_of.get(arr), f"patches.h:{n}"))
+    return out
+
+
+def uses_crg_bytes(path, defines):
+    """(addr, size, owner, where) for the gCRG rows of src/game/<ver>/crg_bytes.h.
+
+    The gCRG patch rows are per-version now and no longer live in src/patches.h;
+    each row's RVA is either a literal or a binding (e.g. NOTRACK_SITE) resolved
+    against that version's bindings.h. Sites live in game code (outside the
+    caves.map zones) and are naturally skipped; the song-line cave at 0xE882170
+    must sit inside a Custom radio reservation.
+    """
+    out = []
+    rel = os.path.relpath(path, HERE)
+    for n, line in enumerate(open(path, encoding="utf-8"), 1):
+        m = re.match(r"\s*\{\s*(0x[0-9a-fA-F]+|[A-Za-z_]\w*)\s*,\s*(\d+)\s*,\s*\"", line)
+        if not m:
+            continue
+        tok, size = m.group(1), int(m.group(2))
+        if tok.lower().startswith('0x'):
+            a = int(tok, 16)
+        elif tok in defines:
+            a = defines[tok]
+        else:
+            continue
+        if zone_of(a):
+            out.append((a, size, "Custom radio", f"{rel}:{n}"))
     return out
 
 
@@ -160,6 +197,13 @@ def main():
             uses += uses_xml(p)
         else:
             uses += uses_generic(p)
+    # The gCRG patch rows are per-version now: src/game/<ver>/crg_bytes.h
+    for ver in ("01.002.001", "01.003.001"):
+        d = os.path.join(HERE, "game", ver)
+        crg_path = os.path.join(d, "crg_bytes.h")
+        bindings_path = os.path.join(d, "bindings.h")
+        if os.path.exists(crg_path) and os.path.exists(bindings_path):
+            uses += uses_crg_bytes(crg_path, load_defines(bindings_path))
     errs += check(rows, uses)
     if "--report" in sys.argv:
         report(rows)

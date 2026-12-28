@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Whole-payload own-block reference verifier (companion to verify_jumps.py).
+"""Whole-payload own-block reference verifier (companion to verify_jumps.py),
+single-ELF layout.
 
-The payload's own RWX block was relocated RVA 0xE800000 -> 0xE880000 (delta +0x80000).
-verify_jumps.py only inspects src/patches.h. This companion covers EVERY other place a
-reference into (or across) the own block can be hard-coded:
+verify_jumps.py inspects src/ver_tables.c gCRG rows. This companion covers every
+other place a reference into (or across) the own block can be hard-coded:
 
-  * byte arrays in src/viradio.c   (RI_BLANK_CODE, RI_BLANK_JMP, IC_NAMES_JMP, IP_SITE_NEW)
-  * generated hex blobs             (src/ri_cave.h, src/iconpick2.h, src/ri_iconhook.h)
+  * per-version generated headers   (src/game/<ver>/ri_cave.h, iconpick2.h)
+  * the generated runtime table     (src/ver_tables.c: ri_cave_hex, iconpick_hex,
+     ri_stay_<tok>, gcrg_<tok> rows)
+  * cover worker cave               (src/cover_worker_cave.h)
   * relocation tables               (src/textfix.h fixup targets)
   * the own-block bootstrap         (src/own_bootstrap.c / .h)
   * assembler sources               (src/asm/*.asm)
@@ -15,14 +17,18 @@ reference into (or across) the own block can be hard-coded:
 
 It FAILS when:
   1. any decoded branch / RIP-relative target lands in the OLD own block
-     0xE800000..0xE840000 (this catches the RI_BLANK_JMP / iconpick class);
+     0xE800000..0xE840000 (this catches the stale RI_BLANK_JMP / iconpick class);
   2. any 8-byte little-endian absolute value in a blob lands in the OLD block;
-  3. an in-block (block-side) blob has a crossing reference to a game address that is
-     NOT a known-good target (an un-re-aimed block->game ref decodes exactly +0x80000 off);
-  4. textfix.h disagrees with what src/mk_textfix.py derives from src/ri_iconhook.h;
-  5. patch blobs in src/patches.h contain an absolute 8-byte pointer into the OLD block
-     (verify_jumps.py already covers their branch/RIP targets);
-  6. any source file hard-codes a literal address in the OLD block range.
+  3. a block-side blob has a crossing reference to a game address that is
+     NOT a known-good target (an un-re-aimed block->game ref decodes +0x80000 off);
+  4. textfix.h disagrees with what src/mk_textfix.py derives (n/a in the lean core:
+     no src/textfix.h exists; the check is kept as a no-op guard);
+  5. any source file hard-codes a literal address in the OLD block range.
+
+Exit codes: 0 PASS, 1 FAIL.
+
+Usage: verify_payload_refs.py [--game-version <ver>]
+   <ver> is 01.002.001, 01.003.001 or both (default 01.002.001).
 """
 import os
 import re
@@ -33,6 +39,9 @@ from capstone import CS_ARCH_X86, CS_MODE_64, CS_OP_IMM, CS_OP_MEM, Cs
 from capstone.x86 import X86_REG_RIP
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+VID_TOKEN = {'01.002.001': '01002001', '01.003.001': '01003001'}
+VERSIONS = ('01.002.001', '01.003.001')
 
 OLD_LO, OLD_HI = 0xE800000, 0xE840000
 NEW_LO, NEW_HI = 0xE880000, 0xE8C0000
@@ -57,26 +66,15 @@ def in_known(a):
             or EBSS_LO <= a < EBSS_HI or 0x400000 <= a < 0x8F692DC)
 
 
-# ----------------------------------------------------------------------------- blobs
-# name: (base, side, raw-hex-or-None, allow_game set)
-#   side "game"  : applied at a game site; its targets must land in the NEW block
-#                  (or be a game address).
-#   side "block" : runs inside the own block; every crossing ref must be a known game
-#                  target (a stale one decodes +0x80000 off and is caught).
-#   side "data"  : only scanned for absolute old-block pointers.
-
-def read_hex(path, rx):
-    txt = open(path, encoding="ascii", errors="replace").read()
-    m = re.search(rx, txt)
-    return bytes.fromhex(m.group(1)) if m else None
-
-
-def read_c_array(path, name):
-    txt = open(path, encoding="latin-1").read()
-    m = re.search(r"static const uint8_t\s+" + re.escape(name) + r"\s*\[[^\]]*\]\s*=\s*\{([^}]*)\}", txt)
-    if not m:
-        return None
-    return bytes(int(x, 16) & 0xFF for x in re.findall(r"0x[0-9a-fA-F]+", m.group(1)))
+# ----------------------------------------------------------------------------- per-version inputs
+def load_bindings(game_version):
+    """Return {NAME: int} from src/game/<ver>/bindings.h."""
+    path = os.path.join(HERE, "game", game_version, "bindings.h")
+    if not os.path.exists(path):
+        raise RuntimeError(f"bindings.h not found for game version {game_version}: {path}")
+    txt = open(path, encoding="ascii").read()
+    return {name: int(val, 16) for name, val in
+            re.findall(r'^\s*#\s*define\s+([A-Za-z_]\w*)\s+(0x[0-9a-fA-F]+)[uUlL]*\b', txt, re.M)}
 
 
 def crg_text(game_version):
@@ -88,11 +86,7 @@ def crg_text(game_version):
 
 
 def crg_macro_bytes(game_version):
-    """{CRG_*_BYTES: bytes} from src/game/<ver>/crg_bytes.h.
-
-    viradio.c now initializes RI_BLANK_JMP / IC_NAMES_JMP / IP_SITE_NEW from these
-    generated per-version macros (e.g. { CRG_IP_SITE_NEW_BYTES }), so a plain
-    hex-array parse would yield an empty blob. Resolve the macro here."""
+    """{CRG_*_BYTES: bytes} from src/game/<ver>/crg_bytes.h."""
     out = {}
     txt = crg_text(game_version)
     for name, body in re.findall(r'#define\s+(CRG_\w+_BYTES)\s+([0-9a-fA-Fx,\s]+)', txt):
@@ -100,33 +94,66 @@ def crg_macro_bytes(game_version):
     return out
 
 
-def read_c_array_resolved(path, name, macros):
-    """Like read_c_array, but if the initializer is a bare macro (e.g.
-    { CRG_RI_BLANK_JMP_BYTES }) resolve it from the version's crg_bytes.h."""
-    txt = open(path, encoding="latin-1").read()
-    m = re.search(r"static const uint8_t\s+" + re.escape(name) + r"\s*\[[^\]]*\]\s*=\s*\{([^}]*)\}", txt)
+def parse_crg_rows(text, defines):
+    """Parse the `static const struct pline gCRG[]` rows of crg_bytes.h,
+    resolving symbolic addresses via defines, -> [(rva, n, orig_hex, new_hex)]."""
+    m = re.search(r'static\s+const\s+struct\s+pline\s+gCRG\[\]\s*=\s*\{(.*?)\};',
+                  text, re.S)
     if not m:
-        return None
-    body = m.group(1)
-    if re.search(r"0x[0-9a-fA-F]", body):
-        return bytes(int(x, 16) & 0xFF for x in re.findall(r"0x[0-9a-fA-F]+", body))
-    mac = re.search(r"([A-Za-z_]\w*)", body)
-    if mac and mac.group(1) in macros:
-        return macros[mac.group(1)]
-    return None
+        raise RuntimeError("crg_bytes.h: gCRG[] not found")
+    rows = []
+    for rm in re.finditer(
+            r'\{\s*([^,]+?)\s*,\s*(\d+)\s*,\s*"([0-9a-fA-F]*)"\s*,\s*"([0-9a-fA-F]*)"\s*\}',
+            m.group(1)):
+        rva_tok = rm.group(1).strip()
+        if rva_tok.lower().startswith('0x'):
+            rva = int(rva_tok, 16)
+        elif rva_tok in defines:
+            rva = defines[rva_tok]
+        else:
+            raise RuntimeError("crg_bytes.h: unresolved gCRG rva symbol %r" % rva_tok)
+        rows.append((rva, int(rm.group(2)), rm.group(3).lower(), rm.group(4).lower()))
+    if not rows:
+        raise RuntimeError("crg_bytes.h: no gCRG rows parsed")
+    return rows
 
 
-VIPATCH = os.path.join(HERE, "viradio.c")
+def parse_gcrg_entries_vt(vt_text, tok):
+    """Parse src/ver_tables.c gcrg_<tok>[] -> [(rva, n, orig_hex, new_hex)]."""
+    m = re.search(r'static\s+const\s+struct\s+pline\s+gcrg_%s\s*\[\]\s*=\s*\{(.*?)\n\};'
+                  % re.escape(tok), vt_text, re.S)
+    if not m:
+        raise RuntimeError("ver_tables.c: gcrg_%s[] not found" % tok)
+    rows = []
+    for rm in re.finditer(r'\{0x([0-9a-fA-F]+),\s*(\d+),\s*"([0-9a-fA-F]*)",\s*"([0-9a-fA-F]*)"\}',
+                          m.group(1)):
+        rows.append((int(rm.group(1), 16), int(rm.group(2)), rm.group(3).lower(),
+                     bytes.fromhex(rm.group(4))))
+    return rows
 
 
-def bindings_defines(game_version):
-    """Return {NAME: int} from src/game/<ver>/bindings.h."""
-    path = os.path.join(HERE, "game", game_version, "bindings.h")
-    if not os.path.exists(path):
-        raise RuntimeError(f"bindings.h not found for game version {game_version}: {path}")
-    txt = open(path, encoding="ascii").read()
-    return {name: int(val, 16) for name, val in
-            re.findall(r'^\s*#\s*define\s+([A-Za-z_]\w*)\s+(0x[0-9a-fA-F]+)[uUlL]*\b', txt, re.M)}
+def ver_block(vt_text, tok):
+    m = re.search(r'const\s+struct\s+ver_table\s+ver_%s\s*=\s*\{(.*?)\n\};'
+                  % re.escape(tok), vt_text, re.S)
+    if not m:
+        raise RuntimeError("ver_tables.c: ver_%s not found" % tok)
+    return m.group(1)
+
+
+def array_from_vt(vt_text, arr, tok):
+    m = re.search(r'static\s+const\s+uint8_t\s+%s_%s\s*\[[^]]*\]\s*=\s*\{([^}]*)\}'
+                  % (re.escape(arr), re.escape(tok)), vt_text, re.S)
+    if not m:
+        raise RuntimeError("ver_tables.c: array %s_%s not found" % (arr, tok))
+    return bytes(int(x, 16) & 0xFF for x in re.findall(r'0x[0-9a-fA-F]+', m.group(1)))
+
+
+def string_from_vt(vt_text, field, tok):
+    block = ver_block(vt_text, tok)
+    m = re.search(r'\.%s = "([0-9a-fA-F]+)",' % field, block)
+    if not m:
+        raise RuntimeError("ver_tables.c: ver_%s field .%s not found" % (tok, field))
+    return bytes.fromhex(m.group(1))
 
 
 # Game-side targets embedded in the generated ri_cave.h (AUDG, OUTG, GENF).
@@ -135,68 +162,102 @@ GAMEVER_RI_CAVE_TARGETS = {
     "01.003.001": {0x5CC5E0, 0xE6D7F80, 0xDC5F198},
 }
 
+
 def build_blobs(game_version):
     """Per-version blob list.
 
-    Blob data, base RVAs and allowed game-side crossings are all version-dependent:
-      * the version's generated src/game/<ver>/iconpick2.h carries the iconpick cave;
-      * viradio.c RI_BLANK_JMP / IP_SITE_NEW initializers are CRG_*_BYTES macros:
-      * site bases (NOTRACK_SITE / IP_SITE) and the iconpick return sites vary.
-    name: (name, base, side, raw-bytes, allow_game set).
+    Each item: (name, base RVA or None, side, raw bytes or None, allow_game set).
+      side "block" : runs inside the own block; every crossing ref must be a known
+                     game target (a stale one decodes +0x80000 off and is caught).
+      side "game"  : applied at a game site; targets must land in the NEW block
+                     (or be a game address).
+      side "data"  : only scanned for absolute old-block pointers.
     """
-    b = bindings_defines(game_version)
-    macros = crg_macro_bytes(game_version)
+    b = load_bindings(game_version)
+    tok = VID_TOKEN[game_version]
     ip_site = b.get("IP_SITE", 0x2402FB0)
     notrack_site = b.get("NOTRACK_SITE", 0x1B482B0)
-    ip2_path = os.path.join(HERE, "game", game_version, "iconpick2.h")
-    return [
-        # generated hex blobs
-        ("ri_cave.h RI_CAVE_HEX", 0xE882800, "block",
-         read_hex(os.path.join(HERE, "ri_cave.h"), r'RI_CAVE_HEX\[\] = "([0-9a-f]+)"'),
+    ri_cave = b.get("RI_CAVE", 0xE882800)
+    ip_cave = b.get("IP_CAVE", 0xE882D00)
+    ri_stay = b.get("RI_STAY", 0xE882500)
+    vt_path = os.path.join(HERE, "ver_tables.c")
+    vt_text = open(vt_path, encoding="utf-8").read()
+
+    blobs = [
+        # generated per-version headers
+        ("game/%s/ri_cave.h RI_CAVE_HEX" % game_version, ri_cave, "block",
+         read_hex(os.path.join(HERE, "game", game_version, "ri_cave.h"),
+                  r'RI_CAVE_HEX\[\] = "([0-9a-f]+)"'),
          GAMEVER_RI_CAVE_TARGETS[game_version]),
-        ("game/%s/iconpick2.h IP2_CAVE_HEX" % game_version, 0xE882D00, "block",
-         read_hex(ip2_path, r'IP2_CAVE_HEX "([0-9a-f]+)"'),
+        ("game/%s/iconpick2.h IP2_CAVE_HEX" % game_version, ip_cave, "block",
+         read_hex(os.path.join(HERE, "game", game_version, "iconpick2.h"),
+                  r'IP2_CAVE_HEX "([0-9a-f]+)"'),
          {ip_site + 8, ip_site + 0x30}),
-        # cover worker cave (P3-B step 5.2a) - block-side; code starts at 0xE880030 (after 32B control block at 0xE880010)
+        # cover worker cave (P3-B step 5.2a) - block-side; all its refs stay in-block
         ("cover_worker_cave.h CW_CAVE_HEX", 0xE880030, "block",
-         read_hex(os.path.join(HERE, "cover_worker_cave.h"), r'CW_CAVE_HEX\[\] = "([0-9a-f]+)"'),
-         set()),
-        # viradio.c inline arrays (RI_BLANK_JMP / IP_SITE_NEW via CRG_*_BYTES macros)
-        ("viradio.c RI_BLANK_CODE", 0xE882400, "block",
-         read_c_array(VIPATCH, "RI_BLANK_CODE"), set()),
-        ("viradio.c RI_BLANK_JMP", notrack_site, "game",
-         read_c_array_resolved(VIPATCH, "RI_BLANK_JMP", macros), set()),
-        ("viradio.c IP_SITE_NEW", ip_site, "game",
-         read_c_array_resolved(VIPATCH, "IP_SITE_NEW", macros), set()),
-        # own-block bootstrap (self-relative; base irrelevant, scan absolutes)
-        ("own_bootstrap.c BM_BOOTSTRAP", None, "data", load_bootstrap(), set()),
+         read_hex(os.path.join(HERE, "cover_worker_cave.h"),
+                  r'CW_CAVE_HEX\[\] = "([0-9a-f]+)"'), set()),
+        # ver_tables.c mirrors of the per-version headers (cross-checks that the
+        # compiled table agrees with the per-version generated headers)
+        ("ver_tables.c ri_cave_hex (%s)" % game_version, ri_cave, "block",
+         string_from_vt(vt_text, 'ri_cave_hex', tok),
+         GAMEVER_RI_CAVE_TARGETS[game_version]),
+        ("ver_tables.c iconpick_hex (%s)" % game_version, ip_cave, "block",
+         string_from_vt(vt_text, 'iconpick_hex', tok),
+         {ip_site + 8, ip_site + 0x30}),
+        ("ver_tables.c ri_stay_%s" % tok, ri_stay, "block",
+         array_from_vt(vt_text, 'ri_stay', tok),
+         {b.get("RI_STAY_ORIG", 0x1715B40)}),
     ]
+    # gCRG patch rows: each entry disassembled at its own RVA. The site entry runs
+    # at a game site (side "game"); the cave entry runs in the own block and may
+    # only cross back to NOTRACK_SITE + 7.
+    for i, (addr, _n, _orig, newb) in enumerate(parse_gcrg_entries_vt(vt_text, tok)):
+        side = "block" if in_new(addr) else "game"
+        allow = {notrack_site + 7} if side == "block" else set()
+        blobs.append(("ver_tables.c gcrg[%d] @%#x" % (i, addr), addr, side, newb, allow))
+    return blobs
 
 
-def load_bootstrap():
-    txt = open(os.path.join(HERE, "own_bootstrap.c"), encoding="ascii").read()
-    m = re.search(r"BM_BOOTSTRAP\[256\] = \{(.*?)\};", txt, re.S)
-    return bytes(int(x, 16) & 0xFF for x in re.findall(r"0x[0-9a-fA-F]+", m.group(1)))
+def read_hex(path, rx):
+    txt = open(path, encoding="ascii", errors="replace").read()
+    m = re.search(rx, txt)
+    return bytes.fromhex(m.group(1)) if m else None
+
+
+# ----------------------------------------------------------------------------- blob scanning
 
 
 def scan_blob(name, base, side, data, allow_game, errors):
     if data is None:
         errors.append(f"{name}: blob not found (parse/regenerate failed)")
         return
-    targets = []
+    ctl_targets = []   # control-flow targets: checked for old-block landings and,
+                       # for block-side blobs, against the known-game whitelist.
+    data_targets = []  # RIP-relative data references (lea/mov/inc/dec [rip]): only
+                       # checked for landings in the OLD block; their exact game
+                       # address is data, not a control crossing.
     if base is not None and side in ("game", "block"):
         for ins in md.disasm(bytes(data), base):
             for op in ins.operands:
                 if op.type == CS_OP_MEM and op.mem.base == X86_REG_RIP:
-                    targets.append((ins.address, ins.address + ins.size + op.mem.disp))
-                elif op.type == CS_OP_IMM and (ins.mnemonic in ("call", "jmp") or ins.mnemonic.startswith("j")):
-                    targets.append((ins.address, op.imm))
+                    tgt = ins.address + ins.size + op.mem.disp
+                    if ins.mnemonic in ("jmp", "call"):   # indirect control transfer through memory
+                        ctl_targets.append((ins.address, tgt))
+                    else:
+                        data_targets.append((ins.address, tgt))
+                elif op.type == CS_OP_IMM and (ins.mnemonic in ("call", "jmp")
+                                               or ins.mnemonic.startswith("j")):
+                    ctl_targets.append((ins.address, op.imm))
     # absolute 8-byte little-endian pointers
     for off in range(len(data) - 7):
         v = int.from_bytes(data[off:off + 8], "little")
         if in_old(v):
             errors.append(f"{name}: absolute pointer at +{off:#x} = {v:#x} in OLD OWN BLOCK")
-    for src, tgt in targets:
+    for src, tgt in data_targets:
+        if in_old(tgt):
+            errors.append(f"{name}: {src:#x} -> {tgt:#x} data reference lands in OLD OWN BLOCK")
+    for src, tgt in ctl_targets:
         if in_old(tgt):
             errors.append(f"{name}: {src:#x} -> {tgt:#x} lands in OLD OWN BLOCK (stale, need +{DELTA:#x})")
             continue
@@ -217,8 +278,6 @@ def scan_blob(name, base, side, data, allow_game, errors):
 # blob (git ref REF_COMMIT):
 #   * game-crossing targets are INVARIANT across the move (same multiset), and
 #   * in-block targets shift by exactly +DELTA (same offsets relative to the base).
-# A stale un-re-aimed return (the iconpick2 IP2_CAVE class) breaks the first; a stale
-# un-re-aimed in-block ref breaks the second. This is exactly the RI_BLANK_JMP class.
 REF_COMMIT = os.environ.get("GTA_VI_OWNBLOCK_REF", "93da15d")
 
 REF_BLOBS = [
@@ -278,9 +337,6 @@ def scan_reference_invariant(errors, game_version):
         ot, ct = _blob_targets(old, ob), _blob_targets(cur, nb)
         o_game = sorted(t for t in ot if not (OLD_LO <= t < OLD_HI))
         c_game = sorted(t for t in ct if not (NEW_LO <= t < NEW_HI))
-        # In-block targets move by +DELTA in BOTH directions: for a block-side blob the
-        # source moves too (self-refs preserve the offset); for a game-side blob the target
-        # moves while the source stays. Either way the absolute target shifts by +DELTA.
         o_blk = sorted(t + DELTA for t in ot if OLD_LO <= t < OLD_HI)
         c_blk = sorted(t for t in ct if NEW_LO <= t < NEW_HI)
         if o_game != c_game:
@@ -296,31 +352,18 @@ def scan_reference_invariant(errors, game_version):
 
 # ----------------------------------------------------------------------------- sig table
 def _expected_replacements(game_version):
-    """rva -> new-hex for every patch blob (patches.h + the version's crg_bytes.h)
-    plus IP_SITE_NEW (viradio.c, a CRG_*_BYTES macro since B-2-3)."""
-    defines = bindings_defines(game_version)
+    """rva -> new-hex for every patch blob: ver_tables.c gcrg_<tok>[] rows plus
+    IP_SITE_NEW (from CRG_IP_SITE_NEW_BYTES at IP_SITE)."""
+    defines = load_bindings(game_version)
     macros = crg_macro_bytes(game_version)
+    tok = VID_TOKEN[game_version]
+    vt_path = os.path.join(HERE, "ver_tables.c")
+    vt_text = open(vt_path, encoding="utf-8").read()
     m = {}
-    txt = (open(os.path.join(HERE, "patches.h"), encoding="utf-8").read()
-           + "\n" + crg_text(game_version))
-    for a, new_ in re.findall(r'\{\s*(0x[0-9a-fA-F]+|[A-Za-z_]\w*)\s*,\s*\d+\s*,\s*"[0-9a-fA-F]*"\s*,\s*"([0-9a-fA-F]+)"\s*\}', txt):
-        if a.lower().startswith("0x"):
-            rva = int(a, 16)
-        elif a in defines:
-            rva = defines[a]
-        else:
-            raise RuntimeError(f"patches.h: unresolved address symbol {a!r} (not in bindings.h)")
-        m[rva] = new_.lower()
-    vp = open(os.path.join(HERE, "viradio.c"), encoding="latin-1").read()
-    mm = re.search(r"IP_SITE_NEW\[8\]\s*=\s*\{([^}]*)\}", vp)
-    if mm:
-        body = mm.group(1)
-        if re.search(r"0x[0-9a-fA-F]", body):
-            new_hex = "".join("%02x" % int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", body))
-        else:
-            mac = re.search(r"([A-Za-z_]\w*)", body)
-            new_hex = macros[mac.group(1)].hex() if mac and mac.group(1) in macros else ""
-        m[defines.get("IP_SITE", 0x2402FB0)] = new_hex
+    for rva, _n, _orig, new_ in parse_gcrg_entries_vt(vt_text, tok):
+        m[rva] = new_.hex().lower()
+    ip_site = defines.get("IP_SITE", 0x2402FB0)
+    m[ip_site] = macros["CRG_IP_SITE_NEW_BYTES"].hex()
     return m
 
 
@@ -354,23 +397,12 @@ def scan_sigs(errors, game_version):
                 errors.append(f"sigs txt:{ln}: check8.{rva:#x} 'ours' jmp -> {tgt:#x} OLD OWN BLOCK")
 
 
-def scan_textfix(errors):
-    path = os.path.join(HERE, "textfix.h")
-    if not os.path.exists(path):
-        return
-
-
-# ----------------------------------------------------------------------------- patches.h
-def patches_path():
-    return os.path.join(HERE, "patches.h")
-
-
+# ----------------------------------------------------------------------------- patches.h (no pline rows left: version-neutral now)
 def scan_patches(errors, game_version):
-    path = patches_path()
+    path = os.path.join(HERE, "patches.h")
     if not os.path.exists(path):
         return
-    txt = (open(path, encoding="utf-8").read()
-           + "\n" + crg_text(game_version))
+    txt = open(path, encoding="utf-8").read()
     for ln, line in enumerate(txt.splitlines(), 1):
         for _a, _l, _o, new_ in re.findall(
                 r'\{\s*(0x[0-9a-fA-F]+|[A-Za-z_]\w*)\s*,\s*(\d+)\s*,\s*"([0-9a-fA-F]*)"\s*,\s*"([0-9a-fA-F]*)"\s*\}', line):
@@ -379,6 +411,12 @@ def scan_patches(errors, game_version):
                 v = int.from_bytes(data[off:off + 8], "little")
                 if in_old(v):
                     errors.append(f"patches.h/line {ln}: absolute pointer at blob+{off:#x} = {v:#x} in OLD OWN BLOCK")
+
+
+def scan_textfix(errors):
+    path = os.path.join(HERE, "textfix.h")
+    if not os.path.exists(path):
+        return
 
 
 # ----------------------------------------------------------------------------- literal scan
@@ -424,14 +462,34 @@ def main():
     for i, a in enumerate(args):
         if a == "--game-version" and i + 1 < len(args):
             game_version = args[i + 1]
-    if game_version not in GAMEVER_RI_CAVE_TARGETS:
-        print(f"FAIL: unknown game version {game_version}", file=sys.stderr)
+    if game_version == "both":
+        versions = list(VERSIONS)
+    elif game_version in VERSIONS:
+        versions = [game_version]
+    else:
+        print(f"FAIL: unknown game version {game_version} "
+              f"(expected one of {VERSIONS} or 'both')", file=sys.stderr)
         return 1
+
+    nerr = 0
+    for ver in versions:
+        nerr += check_version(ver)
+
+    if nerr:
+        print(f"\nFAIL: {nerr} error(s) across {len(versions)} version(s)", file=sys.stderr)
+        return 1
+    print(f"\nPASS: all {len(versions)} version(s) verified")
+    return 0
+
+
+def check_version(game_version):
+    print(f"Whole-payload own-block reference check ({game_version}):")
     errors = []
-    # Version-dependent blobs/bases/allowed crossings (build_blobs reads the
-    # version's generated crg_bytes.h + iconpick2.h and resolves CRG_*_BYTES).
     blobs = build_blobs(game_version)
+    nblobs = 0
     for name, base, side, data, allow in blobs:
+        if data is not None:
+            nblobs += 1
         scan_blob(name, base, side, data, allow, errors)
     scan_patches(errors, game_version)
     scan_ld(errors)
@@ -439,15 +497,14 @@ def main():
     scan_reference_invariant(errors, game_version)
     scan_sigs(errors, game_version)
 
-    print(f"Whole-payload own-block reference check ({game_version}):")
     if errors:
         for e in errors:
             print(f"  ERROR: {e}", file=sys.stderr)
         print(f"\nFAIL: {len(errors)} whole-payload reference error(s)", file=sys.stderr)
-        return 1
-    nblobs = sum(1 for b in blobs if b[3] is not None)
-    print(f"  PASS: {nblobs} blobs + patches.h + sigs + "
-          f"{len(REF_BLOBS)} ref-invariants + asm/ld/literals clean")
+        return len(errors)
+    nref = len(REF_BLOBS) if game_version == "01.002.001" else 0
+    print(f"  PASS: {nblobs} blobs + patches.h + sigs + textfix + {nref} ref-invariant(s) + "
+          f"ld/literals clean")
     return 0
 
 
