@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>PPSA38500</code> &nbsp;&middot;&nbsp; <code>01.002.001</code>
+  <code>PPSA38500</code> &nbsp;&middot;&nbsp; <code>01.002.001</code> &nbsp;&middot;&nbsp; <code>01.003.001</code>
 </p>
 
 ---
@@ -30,6 +30,8 @@ in the radio wheel.
 > Custom uses the game's hidden station — **Thrillbilly Mud Club Radio** (`0xFD094486`) — unlocked
 > onto the wheel (index 39), so it behaves like any other station: it keeps playing in the background
 > and is where you left it when you come back.
+
+![VI-Radio Custom Radio wheel](src/icon/radio-wheel.gif)
 
 ## Features
 
@@ -77,7 +79,7 @@ in the radio wheel.
 
 ## Install
 
-1. Load `vi-radio-v1.0.0.elf` with your payload manager, **before** you start the game.
+1. Load `vi-radio-v1.1.0.elf` with your payload manager, **before** you start the game (one ELF for GTA VI `01.002.001` and `01.003.001`; the version is detected at startup).
 2. Put your music in place (see **Music, Paths & Custom Cover Art** above).
 3. Start the game, get in a car, open the radio wheel and pick **Custom**.
 
@@ -144,22 +146,15 @@ If you're seeing crashes, **back up your saves first**, then try these fixes:
 
 ## Build
 
-- Windows: `build_all.ps1` (single entry point: player ELF → outer payload → artifact hashes) or
-  `src/build_standalone.ps1` for the outer payload alone (clang + lld against the PS5 payload SDK).
-- The generated headers `src/ri_cave.h`, `src/cover_worker_cave.h`, `src/vi_radio_elf.h` and
-  `src/sig_table.h` are rebuilt by the build scripts (via `src/radioinject/build_cover_worker.sh`,
-  `src/radioinject/gen_ri_cave.py`, `src/gen_vi_radio_elf_h.py` and `src/sigs/mk_sig_h.py`) -
-  do not hand-edit them.
-- Signature table: `src/sigs/PPSA38500-01.002.001.txt` (facts + live checks). Host tests:
-  `pwsh -File src/sigs/test.ps1`.
-- `src/check_caves.py` validates every reserved range (0 problems required).
+- `build_all.ps1` is the single entry point (player ELF → one outer payload `vi-radio-v<VI_RADIO_VERSION>.elf` for both game versions → artifact hashes); no `-GameVersion` any more.
+- Generator-produced files (never hand-edit): per-version `src/game/<version>/{ri_cave.h,sig_table.h,crg_bytes.h,iconpick2.h,ri_stay_code.h}` (`src/gen_ri_cave_h.ps1`, `src/gen_crg_bytes.py`, `src/asm/gen_ri_stay.py`), per-version tables `src/bindings_common.h`, `src/ver_table.h`, `src/ver_tables.c` (`src/gen_ver_tables.py`), plus `src/cover_worker_cave.h`, `src/vi_radio_elf.h` and `src/own_bootstrap.h` as before.
+- Signature tables: `src/sigs/PPSA38500-01.002.001.txt` and `src/sigs/PPSA38500-01.003.001.txt` (facts + live checks).
+- Verifiers: `verify_jumps.py --game-version <v>`, `verify_payload_refs.py --game-version <v>`, `check_caves.py`, `verify_ri_cave.py`, `verify_generated.py <elf>` — all run by the build for both versions; `src/check_caves.py` validates every reserved range (0 problems required).
 
 ## Payload & files
 
-- **Payload:** `vi-radio-v<version>.elf` (e.g. `vi-radio-v1.0.0.elf`) - a standalone ELF, loaded
-  through the PS5 payload loader. The version comes from `src/version.h` (`VI_RADIO_VERSION`).
-- **Config / data:** `/data/vi-radio/` (config `vi-radio.txt`; logs `radio.log` + `player.log`;
-  covers `covers/<n>.rgba`).
+- **Payload:** `vi-radio-v1.1.0.elf` - a standalone ELF, loaded through the PS5 payload loader. One ELF covers GTA VI `01.002.001` and `01.003.001`: the version is detected at startup and the corresponding per-version table is selected.
+- **Config / data:** `/data/vi-radio/` (config `vi-radio.txt`; logs `radio.log` + `player.log`; covers `covers/<n>.rgba`).
 - **Licence:** GNU GPL v3 (see [`LICENSE`](LICENSE)).
 
 ## Fellow Custom Radio Mods

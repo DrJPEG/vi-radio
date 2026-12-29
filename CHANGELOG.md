@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.1.0
+
+Dual-version release: one payload ELF for GTA VI `PPSA38500` `01.002.001` and `01.003.001`.
+
+### Added
+- **One ELF for both game versions** - `vi-radio-v1.1.0.elf` runs on `01.002.001` and `01.003.001`: the payload identifies the running game at startup (`vid_identify`) and selects that version's binding table at runtime (`g_ver`).
+- **01.003.001 support** - per-version bindings, inject / iconpick / stay caves, signature table (44 facts, 8 checks) and patch bytes.
+- **Runtime per-version table generator** - `src/gen_ver_tables.py` derives the per-version table (`src/ver_tables.c`, `src/ver_table.h`; 38 differing values) and the shared constants (`src/bindings_common.h`; 46 identical values) from `src/game/<version>/bindings.h`, together with per-version `ri_cave.h`, `sig_table.h`, `crg_bytes.h`, `iconpick2.h` and `ri_stay_code.h`.
+
+### Changed
+- **Single-artifact build** - `build_all.ps1` / `src/build_standalone.ps1` no longer take `-GameVersion`: they regenerate both versions' data, run `gen_ver_tables.py`, compile the 8 objects once (`-I src`) and link one `vi-radio-v<version>.elf`.
+- **Verifiers cover both versions in the single ELF** - `verify_jumps.py` / `verify_payload_refs.py --game-version`, `check_caves.py`, `verify_ri_cave.py`, `verify_generated.py <elf>`.
+- Payload code reads every version-specific value through `g_ver`; the `block_mapper.c` GOT cross-check / RELRO windows run on `01.002.001` only (`g_ver->got_crosscheck`); an unknown game version is left untouched (logged + notified, payload stays idle).
+
+### Verified
+- `01.003.001`: console-verified with `vi-radio-v1.1.0.elf` (detected, sig 8/8, track site `e9 bb 60 8e 0d 90 90`, own block `ec80000`, radio playing, no fault`).
+- `01.002.001`: verified statically (5 verifiers + host-side version-detection/table check against the 01.002.001 eboot dump) and its patch data console-verified on 2026-12-27 with the 01.002 build of this line; the final single ELF has not been run on an `01.002.001` console (see `RELEASE-NOTES-v1.1.0.md`).
+
 ## v1.0.0
 
 Lean-core release: standalone Custom Radio for Miami Simulator 6 `PPSA38500` `01.002.001`.
