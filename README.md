@@ -105,23 +105,28 @@ A typical `/data/vi-radio/` looks like this:
 
 ## Install
 
-1. Load `vi-radio-v1.1.0.elf` with your payload manager, **before** you start the game (one ELF for GTA VI `01.002.001` & `01.003.001`; the version is detected at startup).
-2. Put your music in place (see **Music, Paths & Custom Cover Art** above).
-3. Start the game, get in a car, open the radio wheel and pick **Custom**.
-
-- Config: `/data/vi-radio/vi-radio.txt` - see **Settings** below.
-- Logs: `/data/vi-radio/radio.log` (payload) and `/data/vi-radio/player.log` (player).
-- Covers: the payload converts `<playlist>/cover.png` into `/data/vi-radio/covers/<n>.rgba`.
-
 ### PS5 Payload Manager (auto-updates)
 
 1. Open **PS5 Payload Manager** -> **Settings**, enable **Multiple Payload Sources**.
 2. Go to **Manage Sources** -> **+ Add Source**.
 3. Paste:
 
-   `https://raw.githubusercontent.com/DrJPEG/vi-radio/main/repo.json`
+   ```
+   https://raw.githubusercontent.com/DrJPEG/vi-radio/main/repo.json
+   ```
 
 Then install or update **VI-Radio** from the Payload Manager catalog. `repo.json` always points at the latest release ELF.
+
+### Direct
+
+1. Download `vi-radio-v1.1.0.elf` from from [**Releases**](https://github.com/DrJPEG/vi-radio/releases/latest) (one ELF for GTA VI `01.002.001` & `01.003.001`; the version is detected at startup).
+2. Load the payload to your payload manager, **before** you start the game.
+3. Put your music in place (see **Music, Paths & Custom Cover Art** above).
+4. Start the game, get in a car, open the radio wheel and pick **Custom**.
+
+- Config: `/data/vi-radio/vi-radio.txt` - see **Settings** below.
+- Logs: `/data/vi-radio/radio.log` (payload) and `/data/vi-radio/player.log` (player).
+- Covers: the payload converts `<playlist>/cover.png` into `/data/vi-radio/covers/<n>.rgba`.
 
 ## Settings
 
