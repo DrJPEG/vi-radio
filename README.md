@@ -113,6 +113,16 @@ A typical `/data/vi-radio/` looks like this:
 - Logs: `/data/vi-radio/radio.log` (payload) and `/data/vi-radio/player.log` (player).
 - Covers: the payload converts `<playlist>/cover.png` into `/data/vi-radio/covers/<n>.rgba`.
 
+### PS5 Payload Manager (auto-updates)
+
+1. Open **PS5 Payload Manager** -> **Settings**, enable **Multiple Payload Sources**.
+2. Go to **Manage Sources** -> **+ Add Source**.
+3. Paste:
+
+   `https://raw.githubusercontent.com/DrJPEG/vi-radio/main/repo.json`
+
+Then install or update **VI-Radio** from the Payload Manager catalog. `repo.json` always points at the latest release ELF.
+
 ## Settings
 
 All settings live in **ONE** file: `/data/vi-radio/vi-radio.txt`. The payload writes it on first

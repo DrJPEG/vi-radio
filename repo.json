@@ -1,0 +1,21 @@
+{
+  "name": "VI-Radio",
+  "icons_url": "icons.json?v=1",
+  "payloads": [
+    {
+      "id": "vi-radio",
+      "name": "VI-Radio",
+      "filename": "vi-radio-v1.1.0.elf",
+      "url": "https://github.com/DrJPEG/vi-radio/releases/download/v1.1.0/vi-radio-v1.1.0.elf",
+      "description": "Standalone lean Custom Radio for GTA VI on PS5 (PPSA38500). One payload for game versions 01.002.001 and 01.003.001: playlists, live labels, live covers, loudness levelling, diegetic in-game radio, built to coexist with other mods.",
+      "version": "v1.1.0",
+      "last_update": "2026-12-29",
+      "category": "Game Patches",
+      "checksum": "730c4e7699daa4a59977dda3c470613022848cff295fb1809c29a7772eda0a9f",
+      "author": "DrJPEG",
+      "icon_key": "vi-radio",
+      "details_url": "https://raw.githubusercontent.com/DrJPEG/vi-radio/main/README.md",
+      "source": "https://github.com/DrJPEG/vi-radio"
+    }
+  ]
+}
