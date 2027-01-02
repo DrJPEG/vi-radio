@@ -27,7 +27,7 @@ see each upstream project for its own terms.
 | No-ptrace block-mapper mechanism (re-implemented) | [radio305-ps5](https://github.com/ZackBeal/radio305-ps5) by ZackBeal | GPL-3.0-or-later | The no-ptrace block-mapper mechanism |
 | Process / speaker-service shims | [OnionHEN](https://github.com/aydencharles/onionhen) by aydencharles | GPL-3.0 | `src/radio/onion/`, `src/radio/svc/` |
 | Plumbing fixes | [Leonida Enhanced Edition](https://github.com/lowbit/leonida-enhanced-edition) by lowbit | Credited project (no licence qualifier) | Plumbing fixes adapted |
-| Build toolchain | [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) by ps5-payload-dev | GPL-3.0-or-later (files under `include/freebsd/**` are BSD) | The build toolchain |
+| Build toolchain | [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) by ps5-payload-dev — official v0.50 release; only `target/lib/crt1.o` rebuilt from the v0.50 CRT with `crt/kernel.c` pinned to upstream [`dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0`](https://github.com/ps5-payload-dev/sdk/commit/dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0), incorporating `6dfb63e80473652badecb1bbe56897a884fd0733` (`case 0x14230000`, FW 14.23), `d981b98252c527df2e45a91a643a50d6df5a7f84` (`case 0x14400000`, FW 14.40) and the pinned tip (`case 0x14420000`, FW 14.42), all unreleased at v0.50; drop this CRT rebuild at the next SDK release containing them. Provenance records, manifests and the restore hashes for the pinned `crt1.o` are kept in `docs/sdk-provenance/` | GPL-3.0-or-later (files under `include/freebsd/**` are BSD) | The build toolchain |
 
 ## C. Reference / compatibility
 

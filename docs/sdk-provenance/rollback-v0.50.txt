@@ -1,0 +1,13 @@
+ps5-payload-sdk v0.50 rollback record
+Saved before adding upstream FW 14.23/14.40/14.42 kernel cases.
+UTC saved: 2026-12-31T10:25:23.9671770Z
+Original: D:\OpenCode\cache\opencode\ps5-payload-sdk\target\lib\crt1.o
+Backup copy: C:\Users\Carson\AppData\Local\Temp\opencode\ps5-payload-sdk-v0.50\crt1-v0.50.o
+Full pre-change target/lib manifest: C:\Users\Carson\AppData\Local\Temp\opencode\ps5-payload-sdk-v0.50\target-lib-v0.50.sha256.txt
+File: target/lib/crt1.o
+Size: 124576 bytes
+SHA256: A864FF735AA5DF55B99BF7B4FC0641D253B186BC06EE05FD87E2F7372FD79B14
+Backup copy SHA256: A864FF735AA5DF55B99BF7B4FC0641D253B186BC06EE05FD87E2F7372FD79B14
+
+Only target/lib/crt1.o is intended to be replaced. Restore with:
+Copy-Item -LiteralPath 'C:\Users\Carson\AppData\Local\Temp\opencode\ps5-payload-sdk-v0.50\crt1-v0.50.o' -Destination 'D:\OpenCode\cache\opencode\ps5-payload-sdk\target\lib\crt1.o' -Force

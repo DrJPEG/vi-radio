@@ -16,3 +16,6 @@ src/radio/third_party/third_party/
 *.tmp
 *.exe
 *.pdb
+compat_fix.py
+debug*.txt
+__pycache__/

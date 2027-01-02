@@ -1,10 +1,10 @@
 // VI-Patch radio player (vi-radio.elf): plays your music (mp3 / flac / wav / ogg) through the VI-Patch speaker
 // service in SceShellUI (UDP 127.0.0.1:9110, see svc/vi_radio_svc.c). Starts the service itself if needed.
 //   music:    /data/vi-radio/  and  /mnt/usb0..7/radio/
-//   settings: /data/vi-radio/vi-radio.txt   (mode=car|always, shuffle=1, volume=100)
+//   settings: /data/vi-radio/vi-radio.txt   (shuffle=1, volume=100, loudness=-12, tags=1, live=1)
 //   control:  UDP 127.0.0.1:9112 (for the VI-PATCH Settings rows) or /data/vi-radio/cmd.txt (fallback):
-//             next | prev | pause | resume | stop | vol N | mode car|always | status (UDP only: reply line)
-//   mode=car: plays only while the player is in a vehicle (read from GTA VI's memory), mode=always: everywhere.
+//             next | prev | pause | resume | stop | vol N | status (UDP only: reply line)
+//   plays while the player is in a vehicle (read from GTA VI's memory); with the radio injected the game decides where it is heard.
 //   log:      /data/vi-radio/player.log  (also the service's lines from UDP 9119)
 #include <dirent.h>
 #include <fcntl.h>
@@ -123,39 +123,29 @@ static void drain_service_log(void) {
 }
 
 // ---------------- settings + playlist ----------------
-static int g_shuffle = 1, g_volume = 100, g_mode_car = 1;
+static int g_shuffle = 1, g_volume = 100;
 static double g_target = -12;                 /* loudness=: LUFS every song is levelled to (0 = off) */
-static int g_user_pause;                      /* defined below (= 1: starts Off); declared here for autostart= */
+static int g_user_pause;                      /* defined below (= 1: starts Off; the payload resumes it) */
 static int g_use_tags = 1;                     /* vi-radio.txt tags=0: song names from file names only (issue #146) */
+static int g_live = 1;                          /* vi-radio.txt live=1 (default): the station moves on while unheard; 0: the song stays where it stopped */
+static int live_val(const char *v) {            /* live= value: 0 or 1 after spaces/CR; anything else keeps the default 1 */
+    while (*v == ' ' || *v == '\t') v++;
+    return *v == '0' ? 0 : 1;
+}
 static void load_settings(void) {
-    /* the one settings file is owned by the payload (src/viradio.c): read-only here, never created/deleted */
+    /* the one settings file is owned by the payload (src/viradio.c): read-only here, never created/deleted.
+       Unknown keys are ignored, so old mode= / autostart= lines in existing files are harmless. */
     char l[128];
-    int got_shuffle = 0, got_volume = 0, got_mode = 0, got_autostart = 0, got_loudness = 0, got_tags = 0;
     FILE *f = fopen(DIR_ "/vi-radio.txt", "r");
     if (f) {
         while (fgets(l, sizeof l, f)) {
-            if (!strncmp(l, "shuffle=", 8)) { g_shuffle = atoi(l + 8) != 0; got_shuffle = 1; }
-            else if (!strncmp(l, "volume=", 7)) { g_volume = atoi(l + 7); got_volume = 1; }
-            else if (!strncmp(l, "mode=", 5)) { g_mode_car = strncmp(l + 5, "always", 6) != 0; got_mode = 1; }
-            else if (!strncmp(l, "autostart=", 10)) { g_user_pause = atoi(l + 10) == 0; got_autostart = 1; }
-            else if (!strncmp(l, "loudness=", 9)) { g_target = atof(l + 9); got_loudness = 1; }
-            else if (!strncmp(l, "tags=", 5)) { g_use_tags = atoi(l + 5) != 0; got_tags = 1; }
+            if (!strncmp(l, "shuffle=", 8)) g_shuffle = atoi(l + 8) != 0;
+            else if (!strncmp(l, "volume=", 7)) g_volume = atoi(l + 7);
+            else if (!strncmp(l, "loudness=", 9)) g_target = atof(l + 9);
+            else if (!strncmp(l, "tags=", 5)) g_use_tags = atoi(l + 5) != 0;
+            else if (!strncmp(l, "live=", 5)) g_live = live_val(l + 5);
         }
         fclose(f);
-    }
-    /* one-time migration: a key absent from the single file falls back to the old /data/vi-radio/radio.txt */
-    if (!(got_shuffle && got_volume && got_mode && got_autostart && got_loudness && got_tags)) {
-        if ((f = fopen(DIR_ "/radio.txt", "r"))) {
-            while (fgets(l, sizeof l, f)) {
-                if (!got_shuffle && !strncmp(l, "shuffle=", 8)) g_shuffle = atoi(l + 8) != 0;
-                else if (!got_volume && !strncmp(l, "volume=", 7)) g_volume = atoi(l + 7);
-                else if (!got_mode && !strncmp(l, "mode=", 5)) g_mode_car = strncmp(l + 5, "always", 6) != 0;
-                else if (!got_autostart && !strncmp(l, "autostart=", 10)) g_user_pause = atoi(l + 10) == 0;
-                else if (!got_loudness && !strncmp(l, "loudness=", 9)) g_target = atof(l + 9);
-                else if (!got_tags && !strncmp(l, "tags=", 5)) g_use_tags = atoi(l + 5) != 0;
-            }
-            fclose(f);
-        }
     }
 }
 static char *g_tracks[MAXT];
@@ -460,7 +450,7 @@ static size_t lbl_part(char *dst, size_t room, const char *s, size_t max) {
 enum { C_NONE, C_NEXT, C_PREV, C_STOP, C_JUMP, C_FOLDER };
 static int g_want_folder = -1;
 static int g_paused;                           // what the service was told (user pause OR auto pause)
-static int g_user_pause = 1, g_auto_pause;   /* starts Off: plays only after Radio -> On (VI-PATCH tab / resume), unless autostart=1 */
+static int g_user_pause = 1, g_auto_pause;   /* starts Off; the payload resumes it once the radio is on */
 static void apply_pause(void) {
     int eff = g_user_pause || g_auto_pause;
     if (eff == g_paused) return;
@@ -471,20 +461,15 @@ static double g_cmd_t;
 static int g_ctl = -1;                         // UDP 127.0.0.1:9112 control port (VI-PATCH Settings rows)
 static int g_cur;                              // playlist index now playing
 static char g_title[256];
-static void apply_mode(void);
+static void lb_set_clock(uint32_t rva);
 static int do_cmd(const char *c) {
-    if (!strncmp(c, "mode", 4)) {
-        const char *m = c + 4;
-        while (*m == ' ') m++;
-        g_mode_car = strncmp(m, "always", 6) != 0;
-        apply_mode();
-        notify("📻 mode: %s", g_mode_car ? "in vehicles" : "everywhere");
-        return C_NONE;
-    }
     if (!strncmp(c, "folder", 6)) {             /* the payload: the player tuned folder station N */
         int k = atoi(c + 6);
         if (k < 0 || k >= g_nf || k == g_fcur) return C_NONE;
         g_want_folder = k; return C_FOLDER;
+    }
+    if (!strncmp(c, "game_ms", 7)) {            /* the payload: this game version's live-broadcast clock RVA */
+        lb_set_clock((uint32_t)strtoul(c + 7, NULL, 0)); return C_NONE;
     }
     if (!strncmp(c, "next", 4)) return C_NEXT;
     if (!strncmp(c, "prev", 4)) return C_PREV;
@@ -506,8 +491,8 @@ static int poll_cmd(void) {
         L("ctl: %s", c);
         if (!strncmp(c, "status", 6)) {
             char a[400];
-            int m = snprintf(a, sizeof a, "%s %d/%d vol %d mode %s %s", g_paused ? "paused" : "playing", g_cur + 1, g_nt,
-                             g_volume, g_mode_car ? "car" : "always", g_title);
+            int m = snprintf(a, sizeof a, "%s %d/%d vol %d %s", g_paused ? "paused" : "playing", g_cur + 1, g_nt,
+                             g_volume, g_title);
             sendto(g_ctl, a, m, 0, (struct sockaddr *)&from, fl);
             continue;
         }
@@ -526,6 +511,13 @@ static int poll_cmd(void) {
 
 // ---------------- the game: "in a vehicle" (GTA VI PPSA38500 v01.002.001) ----------------
 #define TITLE        "PPSA38500"
+// find_gta() also accepts PPSA01547, the US region of the same 01.003.001 build (statically verified
+// 2027-01-01 against _Sources/eboots/PPSA01547/01.003.01/eboot.bin; console-untested)
+static const char *const g_titles[] = { TITLE, "PPSA01547" };
+static int is_gta_title(const char *t) {
+    for (size_t i = 0; i < sizeof g_titles / sizeof g_titles[0]; i++) if (!strcmp(t, g_titles[i])) return 1;
+    return 0;
+}
 #define RVA_PED      0xDCDBCB0u   // player ped (PLAYER_PED_ID 0x6C7C1D0 reads it)                        [seen]
 #define RVA_ECS_STR  0xDCECE4Cu   // ECS: u32 component slots per entity                                  [seen in 0x11560]
 #define RVA_ECS_WRD  0xDCECE58u   // ECS: u16 component index per (entity, slot)                          [seen in 0x11560]
@@ -563,7 +555,7 @@ static pid_t find_gta(void) {
         if (ki->ki_structsize <= 0) break;
         p += ki->ki_structsize;
         if (ki->ki_pid <= 0 || strncmp(ki->ki_comm, "eboot.bin", 9)) continue;
-        if (!title_of_pid(ki->ki_pid, tid) && !strcmp(tid, TITLE)) { found = ki->ki_pid; break; }
+        if (!title_of_pid(ki->ki_pid, tid) && is_gta_title(tid)) { found = ki->ki_pid; break; }   // PPSA38500 or its US region PPSA01547
     }
     free(buf);
     return found;
@@ -640,16 +632,22 @@ static void ri_pkt(uint8_t type, const void *data, int bytes) {
 // 1 in a vehicle, 0 on foot, -1 unknown (no player ped yet / loading)
 // ---------------- live broadcast (idea from lowbit's viradio, PR #122) ----------------
 /* Custom runs like a real station: while nobody hears it (the game does not take music from the ring) its time keeps
-   going, so tuning back in lands where the station is now (maybe the next song). Time = the game clock (u32 ms at RVA
-   0xAD9857C, lowbit: stops in the pause menu, 1/10 speed under the radio wheel), so the pause menu holds the song.
-   The car with its engine running keeps taking music, so it never counts as away. */
-#define RVA_GAME_MS 0xAD9857Cu
+   going, so tuning back in lands where the station is now (maybe the next song). Time = the game clock (u32 ms at the
+   per-version RVA from the payload's game_ms command; lowbit: stops in the pause menu, 1/10 speed under the radio wheel),
+   so the pause menu holds the song. The car with its engine running keeps taking music, so it never counts as away. */
+static uint32_t g_game_ms = 0xAD9857Cu;         /* 01.002.001 fallback before game_ms, and for older payloads */
 static uint32_t g_lb_rpos, g_lb_ms;
 static int g_lb_have, g_lb_away;
 static double g_lb_jump;                        /* > 0: seconds the station moved on while away */
+static void lb_set_clock(uint32_t rva) {
+    if (!rva || rva == g_game_ms) return;
+    g_game_ms = rva; g_lb_have = 0;              /* never compare milliseconds read from two different clocks */
+    L("broadcast: game clock RVA 0x%x", rva);
+}
 static void lb_watch(uint32_t rpos, uint32_t queued) {
     uint32_t ms;
-    if (!grd(g_gbase + RVA_GAME_MS, &ms, 4)) { g_lb_have = 0; return; }
+    if (!g_live) { g_lb_have = 0; g_lb_away = 0; g_lb_jump = 0; return; }   /* live=0: no away time, no jump, the song stays where it stopped */
+    if (!grd(g_gbase + g_game_ms, &ms, 4)) { g_lb_have = 0; return; }
     if (!g_lb_have) { g_lb_have = 1; g_lb_rpos = rpos; g_lb_ms = ms; g_lb_away = 0; return; }
     if (rpos != g_lb_rpos) {
         uint32_t away = ms - g_lb_ms;
@@ -818,20 +816,15 @@ static int poll_game(void) {
             else L("game: GTA VI not running");
         }
     }
-    if (g_gpid < 0) { g_auto_pause = g_mode_car && !g_inject; apply_pause(); return C_NONE; }
+    if (g_gpid < 0) { g_auto_pause = !g_inject; apply_pause(); return C_NONE; }
     if (t - g_vpoll >= 0.25) {
         g_vpoll = t;
         int v = in_vehicle();
         if (v >= 0 && v != g_inveh) { L("vehicle: %s", v ? "in" : "out"); g_inveh = v; }
     }
-    g_auto_pause = g_mode_car && g_inveh != 1 && !g_inject;   /* inject: the game decides where it is heard */
+    g_auto_pause = g_inveh != 1 && !g_inject;   /* inject: the game decides where it is heard */
     apply_pause();
     return C_NONE;
-}
-
-static void apply_mode(void) {
-    g_auto_pause = g_mode_car && (g_gpid < 0 || g_inveh != 1) && !g_inject;
-    apply_pause();
 }
 
 // waits until the service has room (or a command arrives)
@@ -949,7 +942,7 @@ int main(void) {
         srand((unsigned)time(NULL));
         for (int i = g_nt - 1; i > 0; i--) { int j = rand() % (i + 1); char *x = g_tracks[i]; g_tracks[i] = g_tracks[j]; g_tracks[j] = x; }
     }
-    L("%d tracks, shuffle %d, volume %d, mode %s", g_nt, g_shuffle, g_volume, g_mode_car ? "car" : "always");
+    L("%d tracks, shuffle %d, volume %d", g_nt, g_shuffle, g_volume);
     {   /* sorting / shuffling moved the tracks: their folder again from the path (parent "radio" = Custom) */
         for (int t = 0; t < g_nt; t++) {
             char d[512]; snprintf(d, sizeof d, "%s", g_tracks[t]);
@@ -987,7 +980,7 @@ int main(void) {
     g_to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     set_volume(g_volume);
     pkt(1, NULL, 0);
-    apply_pause();                             /* starts Off unless autostart=1 */
+    apply_pause();                             /* starts Off; the payload resumes it once the radio is on */
 
     /* every folder starts on air at a random song and point (live broadcast) and keeps its place while another plays */
     srand((unsigned)time(NULL) ^ (unsigned)getpid());

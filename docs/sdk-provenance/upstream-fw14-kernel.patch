@@ -1,0 +1,14 @@
+diff --git a/crt/kernel.c b/crt/kernel.c
+index d738a87..fd03aae 100644
+--- a/crt/kernel.c
++++ b/crt/kernel.c
+@@ -568,6 +568,9 @@ __kernel_init(payload_args_t* args) {
+   case 0x14100000:
+   case 0x14200000:
+   case 0x14220000:
++  case 0x14230000:
++  case 0x14400000:
++  case 0x14420000:
+     KERNEL_ADDRESS_TEXT_BASE        = KERNEL_ADDRESS_DATA_BASE - 0x0CE0000;
+     KERNEL_ADDRESS_ALLPROC          = KERNEL_ADDRESS_DATA_BASE + 0x28D9EA0;
+     KERNEL_ADDRESS_SECURITY_FLAGS   = KERNEL_ADDRESS_DATA_BASE + 0x0DA4064;

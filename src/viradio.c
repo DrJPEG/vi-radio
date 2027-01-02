@@ -46,6 +46,8 @@
 #include "text_store.h"
 #include "version.h"                 /* VI_RADIO_VERSION / VI_RADIO_STEP (used by load_config's template too) */
 #include "version_id.h"              /* GTA VI version detection (01.003.001 left alone, additive) */
+#include <ps5/mdbg.h>                /* mdbg_copyout: safe game-code read on 14.00+ firmware */
+#include "identify.h"                /* firmware gate: mdbg-first from 14.00, route + ask pid */
 
 /* Default VI icon / stock cover (128x128 RGBA) for the Custom radio wheel, used when a folder has no cover:
    each playlist gets its own hue-rotated variant of this image (stock_variant below).
@@ -2121,6 +2123,14 @@ int bm_protect_rwx(pid_t pid, uint64_t addr, uint64_t len);
 #define DIR_      "/data/vi-radio"
 #define LOGDIR_   "/data/vi-radio"   /* our log only; stock VI-Patch keeps /data/vi-patch/payload.log */
 #define TITLE     "PPSA38500"
+/* Titles find_gta() accepts: TITLE and PPSA01547, the US region of the same 01.003.001 build (statically
+   verified 2027-01-01 against _Sources/eboots/PPSA01547/01.003.01/eboot.bin; console-untested). TITLE alone
+   stays in the sigs path and the config header. */
+static const char *const g_titles[] = { TITLE, "PPSA01547" };
+static int is_gta_title(const char *t) {
+    for (size_t i = 0; i < sizeof g_titles / sizeof g_titles[0]; i++) if (!strcmp(t, g_titles[i])) return 1;
+    return 0;
+}
 #define LOCK_PORT 47993   /* standalone: 47991 = stock VI-Patch, 47992 = pssroff.elf */
 
 typedef struct { char pad[45]; char msg[3075]; } notify_t;
@@ -2165,7 +2175,7 @@ static pid_t find_gta(void) {
         if (ki->ki_structsize <= 0) break;
         p += ki->ki_structsize;
         if (ki->ki_pid <= 0 || strncmp(ki->ki_comm, "eboot.bin", 9)) continue;
-        if (!title_of(ki->ki_pid, tid) && !strcmp(tid, TITLE)) { found = ki->ki_pid; break; }
+        if (!title_of(ki->ki_pid, tid) && is_gta_title(tid)) { found = ki->ki_pid; break; }   /* PPSA38500 or its US region PPSA01547 */
     }
     free(buf);
     return found;
@@ -2203,25 +2213,22 @@ static uint64_t v2p(uint64_t va, uint64_t *lim) {
     }
     return (uint64_t)-1;
 }
+/* The most one kernel_copyin writes: 4 KB (LEE leonida-enhanced-edition phys_mem.h PHYS_WRITE_MOST). A 4 KB page
+   entry already cuts the loop there; where the game's memory has 2 MB entries nothing else does. Writes only. */
+#define PHYS_WRITE_MOST 0x1000u
 static int phys_rw(uint64_t va, void *buf, size_t len, int wr) {
     uint8_t *p = buf;
     while (len) {
         uint64_t lim = 0, pa = v2p(va, &lim);
         if (pa == (uint64_t)-1) return -1;
         size_t c = (size_t)(lim - pa); if (c > len) c = len;
+        if (wr && c > PHYS_WRITE_MOST) c = PHYS_WRITE_MOST;
         if (!c || lim <= pa) return -1;                       /* odd page entry: never loop forever */
         int r = wr ? kernel_copyin(p, (intptr_t)(g_dmap + pa), c) : kernel_copyout((intptr_t)(g_dmap + pa), p, c);
         if (r) return -1;
         va += c; p += c; len -= c;
     }
     return 0;
-}
-
-/* text_store read callback: reads live game memory via phys_rw (base = 0x400000).
-   The text_store module uses module-relative RVAs; the callback receives base + rva. */
-static int ri_ts_read(void *ctx, uint64_t va, void *buf, size_t len) {
-    (void)ctx;
-    return phys_rw(va, buf, len, 0);
 }
 
 /* ------------------------------------------------------------ R0 signature layer */
@@ -2232,10 +2239,11 @@ static int ri_ts_read(void *ctx, uint64_t va, void *buf, size_t len) {
 static sig_table g_sig_tab;
 static int g_sig_state = SIG_STATE_NONE;   /* 0 none, 1 ok, 2 drift, 3 parse */
 static int g_sig_checks, g_sig_passed;
-static int sig_read_game(void *ctx, uint64_t va, void *buf, size_t len) { (void)ctx; return phys_rw(va, buf, len, 0); }
+/* Forward declaration: game_read is defined below (after g_pid). */
+static int game_read(uint64_t va, void *buf, size_t len);
 
-/* version_id read callback: plain read (wr=0) of live game memory via phys_rw */
-static int vid_read_game(uint64_t va, void *buf, size_t len) { return phys_rw(va, buf, len, 0); }
+static int sig_read_game(void *ctx, uint64_t va, void *buf, size_t len) { (void)ctx; return game_read(va, buf, len); }
+static int vid_read_game(uint64_t va, void *buf, size_t len) { return game_read(va, buf, len); }
 static void sig_log_line(const char *line) { lg("%s", line); }
 static char *sig_read_file(const char *path) {
     FILE *f = fopen(path, "rb"); long n; char *b;
@@ -2276,18 +2284,18 @@ static void sig_load(uint64_t base) {
 /* ------------------------------------------------------------ config: /data/vi-radio/vi-radio.txt
    The ONE VI-Radio settings file: created on first run, regenerated once when an old (pre-J) format is
    found, and read again at every GTA VI start. The radio patch set is always on; the file only holds the
-   player options (mode, shuffle, volume, autostart, loudness, tags, live_label, playlist_button). */
+   player options (shuffle, volume, loudness, tags, live, live_label, playlist_button). Old files may still
+   carry mode= / autostart= lines: unknown keys are ignored and never written or appended again. */
 #define CFG DIR_ "/vi-radio.txt"
 #define CFG_HDR "# VI-Radio "
 /* name + the "name=default" line written to the file. The readers for these keys arrive in steps 3/4. */
 static const struct { const char *name; const char *line; } g_cfg_keys[] = {
-    { "mode",            "mode=car" },
     { "shuffle",         "shuffle=1" },
     { "volume",          "volume=100" },
-    { "autostart",       "autostart=0" },
     { "loudness",        "loudness=-12" },
     { "tags",            "tags=1" },
-    { "live_label",      "live_label=2" },
+    { "live",            "live=1" },
+    { "live_label",      "live_label=1" },
     { "playlist_button", "playlist_button=0" },
 };
 #define N_CFG ((int)(sizeof g_cfg_keys / sizeof g_cfg_keys[0]))
@@ -2327,13 +2335,12 @@ static void cfg_template(FILE *f) {
                "# VI-Radio, the one radio payload. Edit this file over FTP; it is read again\n"
                "# at every GTA VI start (the payload stays running until rest mode / power off).\n"
                "# Missing lines are added with their default at the next start.\n"
-               "# mode            car | always  car: only in vehicles (default); always: everywhere\n"
                "# shuffle         1 | 0         1: random song (default); 0: folder order\n"
                "# volume          0..100        player volume in percent (default 100)\n"
-               "# autostart       1 | 0         1: play at once; 0: wait for Radio -> On (default 0)\n"
                "# loudness        LUFS, e.g. -12  player loudness, 0 = no change (default -12)\n"
                "# tags            1 | 0         1: title/artist from the file tags (default); 0: file name\n"
-               "# live_label      0 | 1 | 2     0: off; 1: neighbour hop; 2: same-station refresh (default 2)\n"
+               "# live            1 | 0         1: the station moves on while unheard (default); 0: the song stays where it stopped\n"
+               "# live_label      0 | 1         1: refresh the wheel song label live (default); 0: off\n"
                "# playlist_button 0 | 1         0: Square previous / Circle next (default); 1: L3 previous / R3 next\n"
                "# Music: /data/vi-radio/music, /data/vi-patch/radio or USB:/radio (or USB:/music).\n"
                "\n", verstr);
@@ -2400,7 +2407,7 @@ static int group_state(uint64_t base, const struct pgroup *g) {
         static uint8_t cur[2048], o[2048], nw[2048];
         const struct pline *l = &g->l[i];
         hexb(l->orig, o, sizeof o); hexb(l->new_, nw, sizeof nw);
-        if (phys_rw(base + l->rva, cur, l->n, 0)) return S_FAIL;
+        if (game_read(base + l->rva, cur, l->n)) return S_FAIL;
         if (!memcmp(cur, o, l->n)) orig++;
         else if (!memcmp(cur, nw, l->n)) done++;
     }
@@ -2411,7 +2418,7 @@ static int apply_group(uint64_t base, const struct pgroup *g) {
         static uint8_t nw[2048], chk[2048];
         const struct pline *l = &g->l[i];
         hexb(l->new_, nw, sizeof nw);
-        if (phys_rw(base + l->rva, nw, l->n, 1) || phys_rw(base + l->rva, chk, l->n, 0) || memcmp(chk, nw, l->n)) {
+        if (phys_rw(base + l->rva, nw, l->n, 1) || game_read(base + l->rva, chk, l->n) || memcmp(chk, nw, l->n)) {
             lg("  %s: write at rva %x FAILED", g->name, l->rva);
             return -1;
         }
@@ -2425,7 +2432,7 @@ static void log_mixed(uint64_t base, const struct pgroup *g) {
         static uint8_t cur[2048], o[2048];
         const struct pline *l = &g->l[i];
         hexb(l->orig, o, sizeof o);
-        if (phys_rw(base + l->rva, cur, l->n, 0)) { lg("%s: line %d rva %x unreadable", g->name, i, l->rva); continue; }
+        if (game_read(base + l->rva, cur, l->n)) { lg("%s: line %d rva %x unreadable", g->name, i, l->rva); continue; }
         if (memcmp(cur, o, l->n)) {
             char a[25], b[25];
             int k; for (k = 0; k < 8 && k < l->n; k++) snprintf(a + 2 * k, 3, "%02x", cur[k]);
@@ -2441,12 +2448,22 @@ static void log_mixed(uint64_t base, const struct pgroup *g) {
 static int g_cave, g_game, g_mem_t, g_mem_p;   /* g_mem = last value written to the game (0 = none) */
 static pid_t g_pid; static uint64_t g_base;
 
+/* Firmware-gated game code access (identify.h):
+   vi_identify_route = 0 direct map (fw < 14.00), 1 = mdbg first (fw >= 14.00 or unknown).
+   vi_ask_pid = game pid for the ask route; patch_game() sets it (and g_pid) at
+   its top, before identification or sig_load reads anything. */
+int vi_identify_route = 0;
+pid_t vi_ask_pid = 0;
+
+/* version_id / sig_values read callback for live game memory (base + rva).
+   The route decision (mdbg_copyout via vi_ask_pid vs phys_rw direct map) is
+   vi_game_read() in identify.h, so the host test compiles and proves it. */
+static int game_read(uint64_t va, void *buf, size_t len) {
+    return vi_game_read(va, buf, len);
+}
+
 /* TEMPORARY diagnostic sink: text_store ts_diag: lines go into lg(). */
 static void ri_ts_diag(const char *line) { lg("%s", line); }
-
-/* ri_find_name_object() now lives next to ri_label(): the fixed object VA (RI_LBL_OBJ) and
-   rc_rd() are defined there. It returns the known-good fixed VA directly (v0.2.0-beta path),
-   so the text_store walk (ri_ts_read / ts_debug_lookup) is never called on this fast path. */
 
 static int64_t now_ms(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -2566,7 +2583,7 @@ static int g_pub_k = -1;
 static int code_is(uint32_t rva, const char *hex) {       /* bytes at rva == hex ? */
     uint8_t want[16], cur[16]; int n = (int)strlen(hex) / 2;
     hexb(hex, want, sizeof want);
-    return n <= 16 && !phys_rw(g_base + rva, cur, n, 0) && !memcmp(cur, want, n);
+    return n <= 16 && !game_read(g_base + rva, cur, n) && !memcmp(cur, want, n);
 }
 
 static int nocase_n(const char *a, const char *b, size_t n) {   /* no strncasecmp import on the PS5 */
@@ -2695,6 +2712,9 @@ static void player_cmd(const char *cmd) {   /* UDP 127.0.0.1:47995 (stock VI-Pat
     int s = socket(AF_INET, SOCK_DGRAM, 0); if (s < 0) return;
     struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(47995); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     sendto(s, cmd, strlen(cmd), 0, (struct sockaddr *)&a, sizeof a); close(s);
+}
+static void player_game_ms(void) {          /* live broadcast reads the same per-version clock as the payload */
+    char c[32]; snprintf(c, sizeof c, "game_ms 0x%x", (unsigned)RVA_GAME_MS); player_cmd(c);
 }
 static void radvol_tick(void) {
     if (!g_game || !row_here(OWNTOG_TITLE_10, joaat_l("vip_radio_vol"))) { g_rv_last = -1; return; }
@@ -3613,15 +3633,10 @@ static void ri_label(void) {
     snprintf(g_lv_prev, sizeof g_lv_prev, "%s", t);
 }
 /* Station bitmap (own block RI_BM, ri.c v2): every station sound id marked here gets our music in the inject cave, besides
-   RS.target. Used by the live label hop (the neighbour plays our song during the hop = no blip of its own music) and by
-   the folder stations. A local copy; written whole when it changes and checked again every second (the own block is
-   new at every game start). */
+   RS.target. A local copy; written whole when it changes and checked again every second (the own block is new at every
+   game start). Nothing marks stations any more since the live label neighbour hop was removed (live_label is 0|1 now,
+   same-station refresh only), so the map stays empty and is just kept zeroed. */
 static uint8_t g_rbm[128]; static int g_rbm_dirty = 1; static int64_t g_rbm_chk;
-static void rbm_set(uint32_t id, int on) {
-    if (id >= 1024) return;
-    uint8_t b = g_rbm[id >> 3], m = (uint8_t)(1u << (id & 7)), nb = on ? (uint8_t)(b | m) : (uint8_t)(b & ~m);
-    if (nb != b) { g_rbm[id >> 3] = nb; g_rbm_dirty = 1; }
-}
 static void rbm_sync(void) {
     int64_t now = now_ms();
     if (!g_rbm_dirty && now - g_rbm_chk < 1000) return;
@@ -3630,61 +3645,32 @@ static void rbm_sync(void) {
     if (!g_rbm_dirty && !phys_rw(g_base + RI_BM, cur, sizeof cur, 0) && !memcmp(cur, g_rbm, sizeof cur)) return;
     if (!phys_rw(g_base + RI_BM, g_rbm, sizeof g_rbm, 1)) g_rbm_dirty = 0;
 }
-static uint32_t g_lv_mute = 0xFFFF; static int64_t g_lv_mute_end; static int g_lv_blankhop;   /* the hop station's sound id while it plays our song */
-static void lv_mute(uint64_t st) {
-    uint16_t id = 0xFFFF;
-    if (g_lv_mute != 0xFFFF) { rbm_set(g_lv_mute, 0); g_lv_mute = 0xFFFF; }
-    if (st && !rc_rd(st + 8, &id, 2) && id != 0xFFFF && id != (uint16_t)g_ri_target) { g_lv_mute = id; rbm_set(id, 1); }
-    if (g_ri_blank == 1 && st && !phys_rw(g_base + RI_BLANK_HOP, &st, 8, 1)) g_lv_blankhop = 1;   /* no song line for it while the hop runs */
-    g_lv_mute_end = 0;
-    rbm_sync();
-    lg("Radio live label: hop station sound id %u plays our song", g_lv_mute);
-}
-static void lv_unmute_tick(void) {      /* 1.5 s after the hop ended; at once when the player is on that station by choice */
-    if (g_lv_mute == 0xFFFF) {
-        if (g_lv_blankhop) { uint64_t z = 0; if (!phys_rw(g_base + RI_BLANK_HOP, &z, 8, 1)) g_lv_blankhop = 0; }
-        return;
-    }
-    int64_t now = now_ms();
-    if (!g_lv_mute_end) g_lv_mute_end = now + 1500;
-    uint64_t ro = 0, c = 0; uint16_t id = 0xFFFF;
-    if (!rc_rd(g_base + RADIO_OBJECT, &ro, 8) && ro && !rc_rd(ro + 0xF68, &c, 8) && c && !rc_rd(c + 8, &id, 2) && id == g_lv_mute) g_lv_mute_end = now;
-    if (now < g_lv_mute_end) return;
-    rbm_set(g_lv_mute, 0); g_lv_mute = 0xFFFF; rbm_sync();
-    if (g_lv_blankhop) { uint64_t z = 0; if (!phys_rw(g_base + RI_BLANK_HOP, &z, 8, 1)) g_lv_blankhop = 0; }   /* its song line back */
-    lg("Radio live label: hop station back to its own music");
-}
 /* Live label (RADIO-INJECT.md sec. 8; the queue, its slot layout, the wheel's station list and wheel_on_custom are
    above): the wheel builds a station's label only on a selection change, queued as a script event for listener
    0x2C790E9C. A new song text (ri_label, only when both texts carry a song) = a request; lv_tick serves it when the
    wheel has sat on Custom quietly for 0.15 s (queue empty with its head unchanged, buttons quiet), by queueing one
-   event for Custom itself (vi-radio.txt live_label=2, default: same-station refresh) or for the neighbour
-   (live_label=1), then following it to the end: the wheel rebuilds the label at once. Each write re-reads the queue
+   event for Custom itself (same-station refresh: the game's own list code re-sends focus for the current index,
+   LVBUG.md), then following it to the end: the wheel rebuilds the label at once. Each write re-reads the queue
    before and after the slot; any difference = the wheel pushed: our event is not used / theirs stands. An event not
    served in 2 s is taken back out, never left to fire later. Verify: radio on the station of the wheel's last own
-   event; still wrong = off for this game. At most one hop per label text, 0.7 s apart; 2 failures = off for this
-   game; any read failing = nothing written. */
+   event; still wrong = off for this game. At most one refresh per label text, 0.7 s apart; 2 failures = off for this
+   game; any read failing = nothing written. The old neighbour hop (live_label=1 before, via lv_mute and the hop
+   stages 1/2) is gone: vi-radio.txt live_label=0 is off, any nonzero value (1, legacy 2) is this refresh. */
 static int g_lv_cfg = -1, g_lv_off;              /* vi-radio.txt live_label (read once per game); 1 = off for this game */
 static struct {
     int stage, fails, heal; int64_t t, open_t, pad_t, q_t, last_hop;
-    uint32_t pad_last, q_head, q_cap, head0, idx, other;
-    uint64_t entry, ring, neighbour, list; char done_for[RI_LBL_N];   /* list = the wheel's own value, copied */
+    uint32_t pad_last, q_head, q_cap, head0, other;
+    uint64_t entry, ring, list; char done_for[RI_LBL_N];   /* list = the wheel's own value, copied */
 } g_lv;
 static void lv_reset(void) { memset(&g_lv, 0, sizeof g_lv); g_lv_cfg = -1; g_lv_off = 0; g_lv_req = 0; g_lv_prev[0] = 0; }
 static int lv_cfg(void) {
     if (g_lv_cfg >= 0) return g_lv_cfg;
-    /* default 2 (console 2026-12-04: the same-station refresh is smooth, ~65 ms, names stay right with the tail fix);
-       vi-radio.txt live_label=0 off, 1 = the old neighbour hop */
-    FILE *f = fopen(CFG, "r"); char l[128]; int got = 0;
-    g_lv_cfg = 2;
-    /* 1 = hop via the neighbour station; 2 = one "focus Custom" event for Custom itself (no hop, no flicker; test
-       2026-12-04: the game's own list code re-sends focus for the current index to refresh, LVBUG.md) */
-    if (f) { while (fgets(l, sizeof l, f)) if (!strncmp(l, "live_label=", 11)) { int v = atoi(l + 11); g_lv_cfg = v == 1 || v == 2 ? v : 0; got = 1; } fclose(f); }
-    if (!got && (f = fopen(RADIO_DIR "/radio.txt", "r"))) {   /* one-time migration from the old player file */
-        while (fgets(l, sizeof l, f)) if (!strncmp(l, "live_label=", 11)) { int v = atoi(l + 11); g_lv_cfg = v == 1 || v == 2 ? v : 0; }
-        fclose(f);
-    }
-    lg("Radio live label: %s (vi-radio.txt live_label=%d)", g_lv_cfg == 2 ? "on, same-station refresh" : g_lv_cfg ? "on, hop" : "off", g_lv_cfg);
+    /* 1 = on (default): one "focus Custom" event for Custom itself (no hop, no flicker; console 2026-12-04: smooth,
+       ~65 ms, names stay right with the tail fix). vi-radio.txt live_label=0 off; any nonzero value (1, legacy 2) on. */
+    FILE *f = fopen(CFG, "r"); char l[128];
+    g_lv_cfg = 1;
+    if (f) { while (fgets(l, sizeof l, f)) if (!strncmp(l, "live_label=", 11)) { int v = atoi(l + 11); g_lv_cfg = v ? 1 : 0; } fclose(f); }
+    lg("Radio live label: %s (vi-radio.txt live_label=%d)", g_lv_cfg ? "on, same-station refresh" : "off", g_lv_cfg);
     return g_lv_cfg;
 }
 /* newest station selection in the ring (an X press queues 0xB841988C after it: lowbit, PR #175); 0 = found */
@@ -3737,7 +3723,6 @@ static void lv_to_verify(int64_t now, const char *why) { if (why) lg("Radio live
 static void lv_tick(void) {
     if (!g_game || g_rc_state != 2 || g_ri != 1 || !g_ri_st) { g_lv_req = 0; g_lv.stage = 0; return; }
     rbm_sync();
-    if (!g_lv.stage) lv_unmute_tick();
     if (g_lv_off || !lv_cfg()) { g_lv_req = 0; g_lv.stage = 0; return; }
     int64_t now = now_ms();
     int open = wheel_on_custom(), idle = lv_input_idle(now);
@@ -3772,56 +3757,31 @@ static void lv_tick(void) {
         int idx = lv_stations(st, &wheel);
         if (idx < 0 || lv_last_sel(&q, &last)) { g_lv_req = 0; return; }
         if (last.id != LV_SELECT || (uint32_t)last.list != LV_LIST || last.index != (uint32_t)idx) {
-            lg("Radio live label: wheel's last event %08x idx %u list %016llx is not Custom (%d): no hop",
+            lg("Radio live label: wheel's last event %08x idx %u list %016llx is not Custom (%d): no refresh",
                last.id, last.index, (unsigned long long)last.list, idx);
             g_lv_req = 0; return;
         }
-        uint32_t other = lv_cfg() == 2 ? (uint32_t)idx : (uint32_t)idx + 1 < wheel ? (uint32_t)idx + 1 : (uint32_t)idx - 1;
+        uint32_t other = (uint32_t)idx;            /* same-station refresh: one "focus Custom" event for Custom itself */
         g_lv_req = 0;
         if (!st[other]) return;
-        g_lv.list = last.list; g_lv.entry = e; g_lv.ring = q.ring; g_lv.head0 = q.head; g_lv.idx = (uint32_t)idx; g_lv.other = other; g_lv.neighbour = st[other];
+        g_lv.list = last.list; g_lv.entry = e; g_lv.ring = q.ring; g_lv.head0 = q.head; g_lv.other = other;
         g_lv.heal = 0; g_lv.last_hop = now; snprintf(g_lv.done_for, sizeof g_lv.done_for, "%s", g_lbl_last);
-        if (other != (uint32_t)idx) lv_mute(st[other]);   /* before the event: the neighbour never plays its own song */
         int r = lv_put(other, q.head, q.cap);      /* v3: one event at a time again, like the PR (the one-write v2 is
                                                       suspected in the mixed names/icons, console 2026-12-03) */
-        if (r == -1) { lg("Radio live label: queue changed before the write: no hop"); g_lv_mute_end = now; return; }
+        if (r == -1) { lg("Radio live label: queue changed before the write: no refresh"); return; }
         if (r == -2) { lv_to_verify(now, "the wheel pushed during the write: checking it"); return; }
-        g_lv.stage = other == (uint32_t)idx ? 4 : 1; g_lv.t = now;
-        if (g_lv.stage == 4) lg("Radio live label: focus event for Custom %u (no hop)", (unsigned)idx);
-        else lg("Radio live label: hop to station %u (Custom %u)", other, (unsigned)idx);
+        g_lv.stage = 4; g_lv.t = now;
+        lg("Radio live label: focus event for Custom %u (no hop)", (unsigned)idx);
         return;
     }
-    if (!e || e != g_lv.entry || q.ring != g_lv.ring || q.cap != g_lv.q_cap) { lv_fail("queue moved during the hop: stopped"); return; }
-    uint32_t cap = q.cap, h1 = (g_lv.head0 + 1) % cap, h2 = (g_lv.head0 + 2) % cap;
+    if (!e || e != g_lv.entry || q.ring != g_lv.ring || q.cap != g_lv.q_cap) { lv_fail("queue moved during the refresh: stopped"); return; }
+    uint32_t cap = q.cap, h1 = (g_lv.head0 + 1) % cap;
     uint64_t cur = lv_cur();
-    if (g_lv.stage == 4) {                        /* mode 2: our one event for Custom pending or taken */
+    if (g_lv.stage == 4) {                        /* our one "focus Custom" event pending or taken */
         int pend = q.count == 1 && q.head == g_lv.head0, taken = !q.count && q.head == h1;
         if (taken) { lg("Radio live label: focus event served (%lld ms)", (long long)(now - g_lv.t)); g_lv.stage = 0; g_lv.fails = 0; return; }
         if (!pend) { lv_to_verify(now, "the player moved the wheel: their choice stands"); return; }
         if (now - g_lv.t > 2000) { if (!lv_retract(g_lv.head0)) lv_fail("focus event not served in 2 s: taken back out"); else lv_to_verify(now, "focus event not served in 2 s"); }
-        return;
-    }
-    if (g_lv.stage == 1) {                        /* ours (the neighbour) pending or taken, nothing else may have come */
-        int pend = q.count == 1 && q.head == g_lv.head0, taken = !q.count && q.head == h1;
-        if (!pend && !taken) { lv_to_verify(now, "the player moved the wheel during the hop: their choice stands"); return; }
-        if (pend) {
-            if (now - g_lv.t <= 2000) return;
-            if (!lv_retract(g_lv.head0)) lv_fail("the neighbour's event was not served in 2 s: taken back out");
-            else lv_to_verify(now, "the neighbour's event was not served in 2 s and could not be taken back");
-            return;
-        }
-        if (cur != g_lv.neighbour && now - g_lv.t < 1000) return;      /* wait for the retune (or 1 s) */
-        if (!idle && now - g_lv.t < 2000) return;                       /* a quiet moment for the second event */
-        if (lv_put(g_lv.idx, h1, cap)) { lv_to_verify(now, "the wheel moved before Custom went back: their choice stands"); return; }
-        g_lv.stage = 2; g_lv.t = now;
-        return;
-    }
-    if (g_lv.stage == 2) {                        /* ours (Custom) pending or taken */
-        int pend = (q.count == 2 && q.head == g_lv.head0) || (q.count == 1 && q.head == h1), taken = !q.count && q.head == h2;
-        if (!pend && !taken) { lv_to_verify(now, NULL); return; }       /* a wheel event after ours: checked */
-        if (pend) { if (now - g_lv.t > 2000) lv_to_verify(now, "Custom's event not served in 2 s (it stays, it selects Custom)"); return; }
-        if (cur == g_ri_st) { lg("Radio live label: label rebuilt (hop via %u, %lld ms)", g_lv.other, (long long)(now - g_lv.last_hop)); g_lv.stage = 0; g_lv.fails = 0; return; }
-        if (now - g_lv.t >= 1000) lv_to_verify(now, NULL);
         return;
     }
     /* stage 3, verify: the wheel's highlight = its last event W (ring[head - 1]); the radio must be on station W */
@@ -4611,7 +4571,8 @@ static void game_loop(pid_t pid, uint64_t base) {
     g_rc_state = 0; g_rc_stable = 0; g_rc_obj = 0; g_rc_play = 0; g_ri = 0; g_ri_target = 0xFFFF; g_ri_st = 0; g_ri_blank = 0; g_ri_stay = 0; g_hit_t = 0; g_hit_last = 0; g_kp_logged = 0; g_kp_repairs = 0; g_rw_cb = 0; g_rw_entry = -1; g_rw_det = 0; g_lbl_obj = 0; g_lbl_orig = 0; g_lbl_last[0] = 0; g_lbl_on = 0; g_ic = 0; g_ic_tex = 0; g_ic_orig = 0; g_ic_slot = 0; g_ic_img = 0; g_ri_iconkey = 0; g_ip = 0; g_ip_warned = 0; g_fic_i = 0; g_ip_pinned = 0; memset(g_fic_tex, 0, sizeof g_fic_tex); memset(g_fic_img, 0, sizeof g_fic_img); memset(g_fic_ui, 0, sizeof g_fic_ui); g_lbl_good = 0; g_lbl_lost = 0; g_lbl_rearms = 0; g_lbl_bad = 0; g_lbl_blips = 0; g_lbl_calls = 0; g_lbl_rearm_t = 0; g_lbl_live_t = 0; g_lbl_ran_t = 0; g_lbl_seen_t = 0;
     g_m3_shown_grc = 0; g_m3_last_t = 0; g_m3_count = 0; g_m3_order = 0; g_m3_aborted = 0; g_m3_restore_k = -1; g_m3_restore_t = 0;
     g_show_k = -1; g_show_art = -1; g_pub_k = -1;
-    lv_reset(); memset(g_rbm, 0, sizeof g_rbm); g_rbm_dirty = 1; g_lv_mute = 0xFFFF; g_lv_blankhop = 0;
+    g_ip_rebuilds = 0;   /* LEE PR #24: the two-rebuild cover-icon budget is per game, fresh at every launch */
+    lv_reset(); memset(g_rbm, 0, sizeof g_rbm); g_rbm_dirty = 1;
     if (!g_ver) {   /* unsupported version: nothing was patched, stay inert until the game closes */
         for (;;) {
             if (find_gta() != g_pid) break;
@@ -4620,6 +4581,7 @@ static void game_loop(pid_t pid, uint64_t base) {
         lg("GTA VI closed: waiting for the next launch");
         return;
     }
+    int player_ms_sent = 0;                  /* player_restart() runs before patch_game() can know this launch's RVA */
     for (;;) {
         int64_t t0 = now_ms();
         if (find_gta() != g_pid) break;
@@ -4637,6 +4599,8 @@ static void game_loop(pid_t pid, uint64_t base) {
             if (now_ms() >= fast_at) { fast_at = now_ms() + 250; rc_fast(); }
         }
         if (!alive) break;
+        /* By the first 1 s tick a newly launched player has bound 47995; if the loader is slower, try again next tick. */
+        if (!player_ms_sent && player_running()) { player_game_ms(); player_ms_sent = 1; }
     }
     /* Restore original wave player vtable slot (GenerateFrame) so shutdown audio
        teardown does not call our cave with bogus pointers. */
@@ -4663,13 +4627,86 @@ static pid_t wait_game(void) {
 /* patch the game that just started (or was already running); returns its eboot base, 0 = not reachable */
 static uint64_t patch_game(pid_t pid) {
     uint64_t base = 0;
+    /* This launch's pid is current from here on: the ask route reads through
+       vi_ask_pid and the other kernel_proc_copyout / dynlib / block paths use
+       g_pid.  game_loop() assigns the same values again when it starts. */
+    g_pid = pid;
+    vi_ask_pid = pid;
+    /* No stale version / radio rows from an earlier launch may survive an early return below:
+       game_loop() stays inert only while g_ver is NULL. */
+    g_ver = NULL;
+    g_radio.l = NULL; g_radio.n = 0;
     for (int i = 0; i < 4000 && !(base = eboot_base(pid)); i++) usleep(5000);
     for (int i = 0; i < 1000 && !(g_cr3 = proc_cr3(pid)); i++) usleep(10000);
     if (g_cr3) { int pri = phys_rw_init(pid); blg("patch_game: phys_rw_init rc=%d", pri); lg("patch_game: phys_rw_init rc=%d", pri); }
     lg("GTA pid %d base 0x%llx cr3 %llx", pid, (unsigned long long)base, (unsigned long long)g_cr3);
     if (!base || !g_cr3) { notify("waiting for GTA VI to start..."); return 0; }
+
+    /* Firmware gate (identify.h): on fw < 14.00 (known) stay on the direct map,
+       with zero behaviour change.  On fw >= 14.00 or unknown, ask the console
+       through mdbg_copyout before any direct-map read of game code.  Never fall
+       back from mdbg to the direct map after a refusal. */
+    vi_identify_route = 0;
+    uint32_t fw = kernel_get_fw_version();
+    lg("VI-Radio: fw %08x", fw);
+    int v = VID_UNKNOWN;
+    if (vi_ask_first()) {
+        /* mdbg first: phys_rw is not used on game code until mdbg has handed
+           out every window the identification needs. */
+        vi_identify_route = 1;
+        lg("VI-Radio: identify via mdbg (fw 0x%08x)", fw);
+        int64_t begin = now_ms();
+        int looks = 0;
+        struct vid_probe probe;
+        memset(&probe, 0, sizeof probe);
+        probe.outcome = VID_OUTCOME_NOT_DELIVERED;
+        for (;;) {
+            v = vid_identify_ask(base, vid_read_game, &probe);   /* double-fill probe via mdbg_copyout */
+            if (v != VID_UNKNOWN) break;                         /* outcome (i): supported version identified */
+            if (probe.outcome != VID_OUTCOME_NOT_DELIVERED) break;   /* outcome (ii): code WAS handed out, no table matched */
+            if (now_ms() - begin >= VI_ASK_MS) break;            /* outcome (iii): console did not hand out code in time */
+            if (find_gta() != pid) { lg("GTA VI closed while asking mdbg"); return base; }
+            usleep(5000);
+            looks++;
+        }
+        if (v == VID_UNKNOWN && probe.outcome == VID_OUTCOME_UNSUPPORTED) {
+            /* outcome (ii): every window was delivered but none matched a supported
+               table: a definitive unsupported version.  No point in asking for 30 s:
+               leave the game completely untouched, as the unsupported branch below does. */
+            vi_identify_route = 0;
+            g_radio.l = NULL; g_radio.n = 0;
+            g_sig_state = SIG_STATE_DRIFT;
+            char rvas[160]; int off = 0;
+            for (int i = 0; i < probe.nread && i < VID_MAX_WINDOWS && off < (int)sizeof rvas - 16; i++)
+                off += snprintf(rvas + off, sizeof rvas - (size_t)off, "%s%x", i ? " " : "", (unsigned)probe.rva[i]);
+            lg("GTA VI pid %d base 0x%llx: outcome UNSUPPORTED VERSION - code WAS handed out via mdbg "
+               "(%d/%d windows read, rva %s) but no supported table matched (01.002.001 / 01.003.001). "
+               "Not a locked copy. Game left untouched.",
+               pid, (unsigned long long)base, probe.nread, probe.ntotal, off ? rvas : "-");
+            notify("VI-Radio is off for this game version: its code was read fine on this firmware, "
+                   "but no supported version matched. Nothing was changed.");
+            return base;
+        }
+        if (v == VID_UNKNOWN) {
+            /* outcome (iii): not delivered - mdbg refused or timed out: leave the game completely untouched. */
+            vi_identify_route = 0;
+            lg("GTA VI pid %d base 0x%llx: outcome CODE NOT DELIVERED - console did not hand out game code via mdbg after %d ms "
+               "(%d windows read of %d) - code locked (Store/disc copy) or mdbg unavailable. Game left untouched.",
+               pid, (unsigned long long)base, VI_ASK_MS, probe.nread, probe.ntotal);
+            notify("VI-Radio is off for this game: its code cannot be read on this firmware (14.00+ code protection). "
+                   "Nothing was changed.");
+            g_ver = NULL;
+            g_radio.l = NULL; g_radio.n = 0;
+            g_sig_state = SIG_STATE_DRIFT;
+            return base;
+        }
+        lg("GTA VI pid %d base 0x%llx: outcome IDENTIFIED - identified via mdbg after %d looks (%d ms)",
+           pid, (unsigned long long)base, looks, (int)(now_ms() - begin));
+    } else {
+        vi_identify_route = 0;
+        v = vid_identify(base, vid_read_game);   /* reads via phys_rw (direct map) */
+    }
     /* Version detection first: sig_load and everything below need g_ver. */
-    int v = vid_identify(base, vid_read_game);
     g_ver = ver_pick(v);
     if (!g_ver) {
         g_radio.l = NULL; g_radio.n = 0;   /* no stale table rows from an earlier launch of this payload process */

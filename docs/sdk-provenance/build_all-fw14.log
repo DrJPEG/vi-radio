@@ -1,0 +1,115 @@
+
+========================================================================
+  Step 1/3: build player ELF (src\radio\vi-radio-pl.elf)
+========================================================================
+
+[OK] Step 1/3: build player ELF (src\radio\vi-radio-pl.elf)
+
+========================================================================
+  Step 2/3: build outer payload (single ELF, both game versions)
+========================================================================
+Bootstrap size: 256 bytes
+Bootstrap bytes > 127: 46
+Wrote D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\own_bootstrap.h and D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\own_bootstrap.c (256 bytes)
+Cover worker cave: 463 bytes (code at 0xE880038)
+Done: 1015 bytes -> D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\game\01.002.001\ri_cave.h
+mk_sig_h: 115 lines -> D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\game\01.002.001\sig_table.h
+Done: 1015 bytes -> D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\game\01.003.001\ri_cave.h
+mk_sig_h: 163 lines -> D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\game\01.003.001\sig_table.h
+
+Generated headers:
+  01.002.001: RI_CAVE_LEN=1015 B
+    D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\game\01.002.001\ri_cave.h
+    D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\game\01.002.001\sig_table.h
+  01.003.001: RI_CAVE_LEN=1015 B
+    D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\game\01.003.001\ri_cave.h
+    D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\game\01.003.001\sig_table.h
+gen_crg_bytes: 01.002.001 NOTRACK_SITE=0x1b482b0 cave=0xe882170 site-jmp rel32=0xcd39ebb RI_BLANK_JMP=e94ba1d30c9090 IC_NAMES_JMP=e9bb9e910c909090 IP_SITE_NEW=e94bfd470c909090 iconpick=488b314885f67466f0ff05890000004c89258a0000004c3b25630000007548f0ff056a000000488b055b0000004885c07435488b5008488b5210483b50107520488b004885c07418668378460272114889c6f0ff053b00000031d2e95802b8f3f0ff053500000031d2e94a02b8f3e96d02b8f3
+gen_ri_stay: 01.002.001 RI_STAY_ORIG=0x1715b40 rel32=0xf2e93632 -> D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\game\01.002.001\ri_stay_code.h
+gen_crg_bytes: 01.003.001 NOTRACK_SITE=0xf9c0b0 cave=0xe882170 site-jmp rel32=0xd8e60bb RI_BLANK_JMP=e94b638e0d9090 IC_NAMES_JMP=e9bb9e910c909090 IP_SITE_NEW=e94bd8160b909090 iconpick=488b314885f67466f0ff05890000004c89258a0000004c3b25630000007548f0ff056a000000488b055b0000004885c07435488b5008488b5210483b50107520488b004885c07418668378460272114889c6f0ff053b00000031d2e95827e9f4f0ff053500000031d2e94a27e9f4e96d27e9f4
+gen_ri_stay: 01.003.001 RI_STAY_ORIG=0x189ca20 rel32=0xf301a512 -> D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\game\01.003.001\ri_stay_code.h
+bindings: 84 value defines, 38 per-version, 46 common
+lengths: ri_cave=1015 ip2_cave=115 ri_stay=50 ri_blank_jmp=7 ic_names_jmp=8 ip_site_new=8
+5e352e7285eedff66cc75f7c2585c3a4ccfe5f8d2f1975e56a85d28e9cb1c769  src\bindings_common.h
+32914adffd2fc2c8e8d226eb0090abc088e67eda7de06659491346faa0fa4223  src\ver_table.h
+3cb22431e44552ee19efd7a54f8f3b88e41dc42510a751d66fa2f9371e200728  src\ver_tables.c
+self-check passed: generated outputs match src/game/*/bindings.h (38/46)
+Player ELF header: vi_radio_elf.h (3946663 bytes)
+Verifying jumps in src/ver_tables.c + src/game/01.002.001/crg_bytes.h (game version 01.002.001)...
+  Parsed 2 gcrg entries
+  gcrg rows match crg_bytes.h gCRG[] (2 rows)
+  ri_blank_jmp / ic_names_jmp / ip_site_new match CRG_*_BYTES macros
+  Found 5 jumps/calls/RIP-relative ops
+
+PASS: 5 jumps verified, 0 warning(s)
+
+PASS: all 1 version(s) verified
+Whole-payload own-block reference check (01.002.001):
+  PASS: 8 blobs + patches.h + sigs + textfix + 1 ref-invariant(s) + ld/literals clean
+
+PASS: all 1 version(s) verified
+Verifying jumps in src/ver_tables.c + src/game/01.003.001/crg_bytes.h (game version 01.003.001)...
+  Parsed 2 gcrg entries
+  gcrg rows match crg_bytes.h gCRG[] (2 rows)
+  ri_blank_jmp / ic_names_jmp / ip_site_new match CRG_*_BYTES macros
+  Found 5 jumps/calls/RIP-relative ops
+
+PASS: 5 jumps verified, 0 warning(s)
+
+PASS: all 1 version(s) verified
+  NOTE: reference invariant (ref 93da15d) is 01.002.001-only; skipped for 01.003.001
+Whole-payload own-block reference check (01.003.001):
+  PASS: 8 blobs + patches.h + sigs + textfix + 0 ref-invariant(s) + ld/literals clean
+
+PASS: all 1 version(s) verified
+caves: 14 reservations, 70 uses checked, 0 problem(s)
+PASS: game\01.002.001\ri_cave.h is fresh (generated 1798712813 >= source 1798117708)
+PASS: game\01.003.001\ri_cave.h is fresh (generated 1798712813 >= source 1798117708)
+PASS: cover_worker_cave.h is fresh (generated 1798712812 >= source 1798117708)
+All freshness checks passed.
+PASS: 01.002.001 -> game_ms 0xad9857c -> player clock 0xAD9857C
+PASS: 01.003.001 -> game_ms 0xacef23c -> player clock 0xACEF23C
+PASS: player keeps 0xAD9857C only as the pre-command/older-payload fallback
+PASS: lb_watch() reads the per-version g_game_ms address
+All player game-clock checks passed.
+NOTE: icon hook retired (P3-B item 6; self-driven cover worker active); icon-hook generation checks SKIPPED
+PASS: ELF does not contain the stale icon-hook bytes
+PASS: ELF contains version string 01.002.001
+PASS: ELF contains version string 01.003.001
+PASS: ELF contains 01.002 track-site jump e9bb9ed30c9090
+PASS: ELF contains 01.003 track-site jump e9bb608e0d9090
+PASS: 01.002.001 ri_cave_hex is 1015 bytes (expected 1015)
+PASS: ELF contains 01.002.001 ri_cave_hex blob (1015 B)
+PASS: 01.003.001 ri_cave_hex is 1015 bytes (expected 1015)
+PASS: ELF contains 01.003.001 ri_cave_hex blob (1015 B)
+PASS: ELF contains 01.002.001 sig_table text (4727 chars)
+PASS: ELF contains 01.003.001 sig_table text (8322 chars)
+PASS: ELF contains 01.002.001 ri_blank_jmp bytes (e94ba1d30c9090)
+PASS: ELF contains 01.003.001 ri_blank_jmp bytes (e94b638e0d9090)
+PASS: outer ELF embeds current player blob (739984 bytes)
+All checks passed.
+Payload: vi-radio-v1.1.0.elf
+
+[OK] Step 2/3: build outer payload (single ELF, both game versions)
+
+========================================================================
+  Step 3/3: artifact hashes (SHA256)
+========================================================================
+  player ELF (embedded into the outer payload)
+    path   : D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\radio\vi-radio-pl.elf
+    size   : 739984 bytes
+    sha256 : CE82EC3D2B1ACC189E0E52F949F8312F66DD52510EBA6E2D9187AA2C581C5441
+  generated header (src\vi_radio_elf.h)
+    path   : D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\src\vi_radio_elf.h
+    size   : 3946663 bytes
+    sha256 : D2DE96F81A22DA06A823C09FA9F9309C6D9783BA75BB63C57855BB2BA3CFA9CC
+  outer payload (vi-radio-v<ver>.elf)
+    path   : D:\OpenCode\_Projects\GTA Radio\_Work\vi-radio\vi-radio-v1.1.0.elf
+    size   : 1050216 bytes
+    sha256 : C7E0AF2E2DD1763FF9F3823A18A389AA73CE681A30E09241D2A2133701BB4ED6
+
+NOTE: the build is NOT byte-reproducible (linker build-id is a random
+      UUID and timestamps may vary). Deploy and compare using the hash
+      of the artifact you actually built, not a hash from another run.
+
+[OK] Build complete.

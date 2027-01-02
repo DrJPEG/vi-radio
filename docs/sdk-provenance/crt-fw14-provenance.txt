@@ -1,0 +1,77 @@
+ps5-payload-sdk v0.50 + FW 14.23/14.40/14.42 CRT provenance
+Recorded: 2026-12-31
+Upstream: https://github.com/ps5-payload-dev/sdk
+Base release: v0.50
+Base release tag commit: 4122b714c7e7a9449d403812b9d640bf7a55af3f
+Base release published: 2026-11-19T22:29:51Z
+
+Offset commits (author dates / committer dates):
+6dfb63e80473652badecb1bbe56897a884fd0733
+  Subject: Added 14.23 Support
+  Author date: 2026-11-27T15:57:45-06:00
+  Committer date: 2026-11-29T18:33:32+01:00
+  Added exactly: case 0x14230000:
+d981b98252c527df2e45a91a643a50d6df5a7f84
+  Subject: Added 14.40 Support
+  Author date: 2026-12-06T19:19:39-06:00
+  Committer date: 2026-12-23T07:29:31+01:00
+  Added exactly: case 0x14400000:
+dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0
+  Subject: Added 14.42 Support
+  Author date: 2026-12-17T19:01:58-06:00
+  Committer date: 2026-12-23T07:29:31+01:00
+  Added exactly: case 0x14420000:
+Pinned tip: dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0
+Pinned crt/kernel.c blob: fd03aae92104126cf18853000c3b5be4254000a2
+No fetched release tag contains the pinned tip. No case 0x14300000 exists in that source or in the rebuilt disassembly.
+
+The three new cases join the existing 14.00/14.10/14.20/14.22 offset block:
+  KERNEL_ADDRESS_TEXT_BASE        = KERNEL_ADDRESS_DATA_BASE - 0x0CE0000;
+  KERNEL_ADDRESS_ALLPROC          = KERNEL_ADDRESS_DATA_BASE + 0x28D9EA0;
+  KERNEL_ADDRESS_SECURITY_FLAGS   = KERNEL_ADDRESS_DATA_BASE + 0x0DA4064;
+  KERNEL_ADDRESS_ROOTVNODE        = KERNEL_ADDRESS_DATA_BASE + 0x315B510;
+  KERNEL_ADDRESS_BUS_DATA_DEVICES = KERNEL_ADDRESS_DATA_BASE + 0x20A8878;
+  KERNEL_OFFSET_VMSPACE_P_ROOT    = 0x1d0;
+  KERNEL_OFFSET_VMSPACE_VM_PMAP   = 0x2e8;
+
+Other changes in v0.50..dfcd88c (EXCLUDED from this build):
+1af8c2cf1a59b026cb6be377f4b7ffa159200b9c (2026-12-16T22:22:13+01:00)
+  kernel_proc_copyin: fix potential buffer overflow (crt/kernel_procio.c)
+d7782fcd3bd25d7e1c1bcabdc7bb083e1dcf5f87 (2026-12-16T22:22:29+01:00)
+  kernel_proc_copyout: fix potential buffer overflow (crt/kernel_procio.c)
+c733146e790f7f14aad2cc16e600fdce2ddedd90 (2026-12-16T22:25:25+01:00)
+  crt: fix dangling list entries when closing libraries (crt/rtld.c)
+
+Minimal-diff source/build method:
+Worktree HEAD was v0.50 (4122b714c7e7a9449d403812b9d640bf7a55af3f).
+Only crt/kernel.c was checked out from the pinned tip; git diff HEAD contained exactly three added case labels.
+All other CRT sources remained at v0.50. In particular, kernel_procio.c and rtld.c blob IDs matched v0.50.
+Built crt1.o with GNU Make 4.4.1, clang 22.1.8, llvm-ar 22.1.8 and ld.lld 22.1.8 from:
+  C:\Users\Carson\.local\share\retcomm\toolchains\cmake-clang-v1\latest\bin
+The toolchain has no llvm-config, so make received explicit LLVM_CONFIG=true CC=... AR=... LD=... command-line paths; no makefile was edited.
+Build command target: make -j1 -C crt crt1.o
+Build log: crt-fw14-build.log
+Only crt1.o was copied into the installed SDK; kernel.o remained an intermediate build object.
+
+Installed SDK: D:\OpenCode\cache\opencode\ps5-payload-sdk
+Only changed target/lib file: crt1.o
+Official v0.50 crt1.o: 124576 bytes, SHA256 A864FF735AA5DF55B99BF7B4FC0641D253B186BC06EE05FD87E2F7372FD79B14
+Rebuilt FW14 crt1.o:    124664 bytes, SHA256 36D4ED68027E26D7CB44B8E84C5E9DB99F4AE8C04BA49689ADDF5A45E21D9389
+Pre/post manifests: target-lib-v0.50.sha256.txt / target-lib-fw14.sha256.txt
+Manifest comparison: target-lib-changes.txt
+Rollback record/copy: rollback-v0.50.txt / crt1-v0.50.o
+Rebuilt object copy: crt1-fw14-dfcd88c.o
+
+Disassembly verification:
+crt1-fw14-installed-disasm.txt and linked-fw14-disasm.txt each contain explicit comparisons for:
+  0x14000000, 0x14100000, 0x14200000, 0x14220000,
+  0x14230000, 0x14400000, 0x14420000
+Each has zero 0x14300000 hits.
+
+Canonical project rebuild: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_all.ps1
+Build log: build_all-fw14.log
+Result: exit code 0; all static verifiers passed.
+Outer ELF: vi-radio-v1.1.0.elf, 1050216 bytes
+Outer ELF SHA256: C7E0AF2E2DD1763FF9F3823A18A389AA73CE681A30E09241D2A2133701BB4ED6
+Player ELF: src/radio/vi-radio-pl.elf, 739984 bytes
+Player ELF SHA256: CE82EC3D2B1ACC189E0E52F949F8312F66DD52510EBA6E2D9187AA2C581C5441

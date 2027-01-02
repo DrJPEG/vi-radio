@@ -105,7 +105,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $plHdrSize = (Get-Item (Join-Path $srcDir 'vi_radio_elf.h')).Length
 Write-Host "Player ELF header: vi_radio_elf.h ($plHdrSize bytes)"
 
-# I.2c-4: run the 5 verifiers against the single dual-version payload ELF.
+# I.2c-4: run the 6 verifiers against the single dual-version payload ELF.
 # Version-parameterised verifiers loop both game versions (single ELF contains both tables).
 # Cave/jump/ref verifiers need only the generated tables (ready now); verify_generated
 # needs the linked ELF and runs after the link below.
@@ -118,6 +118,16 @@ foreach ($v in @('01.002.001', '01.003.001')) {
 & $py (Join-Path $srcDir 'check_caves.py')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $py (Join-Path $srcDir 'verify_ri_cave.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $py (Join-Path $srcDir 'verify_player_clock.py')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# ---- Host test: firmware gate (identify.h) + vid_identify route checks ----
+$testSrc = Join-Path $srcDir 'vi_identify_test.c'
+$testExe = Join-Path $rootDir 'vi_identify_test.exe'
+clang -std=c11 -Wall -Wextra -O2 -o $testExe $testSrc $src7
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $testExe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Compile: 8 TUs, PS5 clang flags, -I src only (per-version data lives in src/game/<ver>/,

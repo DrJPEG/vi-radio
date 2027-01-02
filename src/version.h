@@ -8,9 +8,9 @@
  *   The dual-version line (game 01.002.001 + 01.003.001, PLAN.md §20) is v1.1.0:
  *     one feature codebase with per-version hook/site bindings; the same ELF
  *     detects the game version at startup and runs the matching core.
- *   Current values (v1.1.0 release): VI_RADIO_VERSION "1.1.0",
- *   VI_RADIO_STEP "v1.1.0 release".
+ *   Current values (v1.1.1 release): VI_RADIO_VERSION "1.1.1",
+ *   VI_RADIO_STEP "v1.1.1 release".
  */
 #pragma once
-#define VI_RADIO_VERSION "1.1.0"
-#define VI_RADIO_STEP    "v1.1.0 release"
+#define VI_RADIO_VERSION "1.1.1"
+#define VI_RADIO_STEP    "v1.1.1 release"

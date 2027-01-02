@@ -2,7 +2,7 @@
  *
  * Host unit test for text_store (src/text_store.c).
  * Build/run: src/sigs/test.ps1  (or clang -std=c11 -o test_text_store test_text_store.c
- * ../text_store.c && ./test_text_store)
+ * ../text_store.c ../ver_tables.c && ./test_text_store)
  *
  * Layout mirrors the game's real walk (disassembly of the lookup fn at
  * RVA 0x8BE9B30): pool[idx*stride] -> set -> table{groupCount, groups},
@@ -13,6 +13,7 @@
  */
 
 #include "../text_store.h"
+#include "../ver_table.h"   /* g_ver: text_store.c reads the per-version RVAs through it */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -149,6 +150,7 @@ int main(void)
     ts_ctx c = { .read = rd, .ctx = NULL, .base = 0 };
     uint64_t result;
 
+    g_ver = &ver_01002001;   /* the memory layout below is the 01.002.001 one */
     setup_mem();
 
     printf("test: ts_find_text_object with valid key (KEY in set 2, inline group 1)\n");

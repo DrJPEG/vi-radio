@@ -47,3 +47,72 @@ int vid_identify(uint64_t base, int (*rd)(uint64_t va, void *buf, size_t len))
         return VID_01002001;
     return VID_UNKNOWN;
 }
+
+/* ---- ask-first route (fw >= 14.00 or unknown): double-fill probe ----
+ *
+ * mdbg_copyout returns 0 (success) with zero bytes delivered when the console
+ * keeps the game's code to itself, leaving the destination buffer untouched
+ * (SDK crt/mdbg.c; LEE game_build.h window_ask).  So a window is read twice,
+ * into two buffers pre-filled with different bytes:
+ *   - either read returns an error        -> not delivered;  (the reader returns
+ *     0 only when it copied all len bytes; mdbg_copyout and phys_rw both do)
+ *   - a byte still shows BOTH fills       -> neither read wrote it: not delivered
+ *     (this also catches a PARTIALLY delivered window: the bytes the console
+ *     did not hand out are still at the two different prefills);
+ *   - the two reads disagree              -> not stable yet: not delivered (ask again);
+ * otherwise every byte was written by both reads and they agree: the window
+ * was really handed out and `out` holds its 16 bytes. */
+static int win_probe(uint64_t va, int (*rd)(uint64_t va, void *buf, size_t len), uint8_t out[16])
+{
+    uint8_t a[16], b[16];
+    memset(a, 0x5A, sizeof a);
+    memset(b, 0xA5, sizeof b);
+    if (rd(va, a, sizeof a)) return 0;
+    if (rd(va, b, sizeof b)) return 0;
+    for (int i = 0; i < 16; i++)
+        if (a[i] == 0x5A && b[i] == 0xA5) return 0;   /* left at both fills: locked / not handed out */
+    if (memcmp(a, b, sizeof a)) return 0;             /* changed between the two reads: ask again */
+    memcpy(out, a, sizeof a);
+    return 1;
+}
+
+/* Probe every window of one table.  1 = every window was delivered (*match says
+   whether they equal the table's bytes); 0 = some window was not delivered
+   (p->outcome = NOT_DELIVERED, *match untouched). */
+static int ask_table(const struct vwin *w, size_t n, uint64_t base,
+                     int (*rd)(uint64_t va, void *buf, size_t len),
+                     struct vid_probe *p, int *match)
+{
+    int same = 1;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t got[16];
+        if (!win_probe(base + w[i].rva, rd, got)) {
+            p->outcome = VID_OUTCOME_NOT_DELIVERED;
+            return 0;
+        }
+        if (p->nread < VID_MAX_WINDOWS) p->rva[p->nread] = w[i].rva;
+        p->nread++;
+        if (memcmp(got, w[i].bytes, sizeof got)) same = 0;
+    }
+    *match = same;
+    return 1;
+}
+
+int vid_identify_ask(uint64_t base, int (*rd)(uint64_t va, void *buf, size_t len), struct vid_probe *p)
+{
+    struct vid_probe local;
+    if (!p) p = &local;
+    memset(p, 0, sizeof *p);
+    p->outcome = VID_OUTCOME_NOT_DELIVERED;
+    p->ntotal = (int)(sizeof WIN_01003001 / sizeof WIN_01003001[0] +
+                      sizeof WIN_01002001 / sizeof WIN_01002001[0]);
+    int match = 0;
+    if (!ask_table(WIN_01003001, sizeof WIN_01003001 / sizeof WIN_01003001[0], base, rd, p, &match))
+        return VID_UNKNOWN;                       /* not delivered: retry */
+    if (match) { p->outcome = VID_OUTCOME_FOUND; return VID_01003001; }
+    if (!ask_table(WIN_01002001, sizeof WIN_01002001 / sizeof WIN_01002001[0], base, rd, p, &match))
+        return VID_UNKNOWN;                       /* not delivered: retry */
+    if (match) { p->outcome = VID_OUTCOME_FOUND; return VID_01002001; }
+    p->outcome = VID_OUTCOME_UNSUPPORTED;         /* code WAS handed out, no supported table matched */
+    return VID_UNKNOWN;
+}

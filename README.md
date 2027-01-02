@@ -120,7 +120,7 @@ Then install or update **VI-Radio** from the Payload Manager catalog. `repo.json
 
 ### Direct
 
-1. Download `vi-radio-v1.1.0.elf` from from [**Releases**](https://github.com/DrJPEG/vi-radio/releases/latest) (one ELF for GTA VI `01.002.001` & `01.003.001`; the version is detected at startup).
+1. Download `vi-radio-v1.1.1.elf` from from [**Releases**](https://github.com/DrJPEG/vi-radio/releases/latest) (one ELF for GTA VI `01.002.001` & `01.003.001`; the version is detected at startup).
 2. Load the payload to your payload manager, **before** you start the game.
 3. Put your music in place (see **Music, Paths & Custom Cover Art** above).
 4. Start the game, get in a car, open the radio wheel and pick **Custom**.
@@ -136,14 +136,17 @@ run; edit it over FTP, and it is re-read every time the game starts.
 
 | Option | Default | Description |
 |---|---|---|
-| `mode=car\|always` | `car` | `car`: only in vehicles (pauses on foot); `always`: everywhere. |
 | `shuffle=1` | `1` | Shuffle the track order. |
 | `volume=100` | `100` | Playback volume, 0-100. |
-| `autostart=0` | `0` | `1`: play on game start; `0`: wait for Radio → On. |
 | `loudness=-12` | `-12` | LUFS levelling target. |
 | `tags=1` | `1` | `1`: read ID3/FLAC tags for the on-screen label; `0`: use file names. |
-| `live_label=2` | `2` | **experimental**. `0`: off; `1`: neighbour hop (re-reads via a neighbouring station - unclear, may flicker); `2`: same-station refresh (rebuilds the label on the current station). |
+| `live=1` | `1` | `1`: live broadcast, the station moves on while unheard (tuning back in lands where the station is now); `0`: the song stays where it stopped. |
+| `live_label=1` | `1` | `1`: refresh the wheel song label live (rebuilds the label on the current station); `0`: off. |
 | `playlist_button=0` | `0` | `0`: **Square / Circle = prev/next playlist**; `1`: **L3 / R3 = prev/next**. |
+
+> Older files may still contain `mode=` or `autostart=` lines from earlier versions: they are ignored and
+> never written again. The radio plays in vehicles only (on foot it pauses) unless the radio is injected,
+> in which case the game decides where it is heard; the payload resumes the player once the radio is on.
 
 ## Compatibility
 
@@ -151,8 +154,9 @@ Works alongside the following mods:
 
 | Mod | Status | Notes |
 |---|---|---|
-| **ps5-fg-ng** | ✅ | A *rare* SIGBUS / `copyin` crash was observed occasionally (see **Known issues & fixes**) |
+| **ps5-fg-ng** | ✅ | FGNG v1.0.1 tested alongside v1.1.1 (2027-01-01); a *rare* SIGBUS / `copyin` crash was observed occasionally (see **Known issues & fixes**) |
 | **ps5-mvfg** | ✅ | Tested with v0.10 & v0.9 |
+| **VI.QSSR** | ✅ | Quick Spectral Super Resolution (QSSR) upscaler - adds an upscaling option under Settings → Display (shares Leonida EE's menu); tested alongside v1.1.1 (2027-01-01) |
 | **ViceTuner** | ✅ | |
 | **ViceFX** | ✅ | |
 | **LPZ Framegen** | ✅ | |
@@ -192,7 +196,7 @@ If you're seeing crashes, **back up your saves first**, then try these fixes:
 
 ## Payload & files
 
-- **Payload:** `vi-radio-v1.1.0.elf` - a standalone ELF, loaded through the PS5 payload loader. One ELF covers GTA VI `01.002.001` and `01.003.001`: the version is detected at startup and the corresponding per-version table is selected.
+- **Payload:** `vi-radio-v1.1.1.elf` - a standalone ELF, loaded through the PS5 payload loader. One ELF covers GTA VI `01.002.001` and `01.003.001`: the version is detected at startup and the corresponding per-version table is selected.
 - **Config / data:** `/data/vi-radio/` (config `vi-radio.txt`; logs `radio.log` + `player.log`; covers `covers/<n>.rgba`).
 - **Licence:** GNU GPL v3 (see [`LICENSE`](LICENSE)).
 

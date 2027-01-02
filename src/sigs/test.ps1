@@ -31,7 +31,8 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 & $clang -std=c11 -Wall -Wextra -O2 -o (Join-Path $out 'test_text_store.exe') `
-         (Join-Path $here 'test_text_store.c') (Join-Path $src 'text_store.c')
+         (Join-Path $here 'test_text_store.c') (Join-Path $src 'text_store.c') `
+         (Join-Path $src 'ver_tables.c')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host '== sig_scan selftest'
